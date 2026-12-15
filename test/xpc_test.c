@@ -86,8 +86,10 @@ static void describe(const char *what, xpc_object_t o)
 {
 	char *s = xpc_copy_description(o), *w = s, *r = s;
 	while (*r) {
-		if (r[0] == '0' && r[1] == 'x' && (r == s || r[-1] != '=' || r[-2] != ' ' || 1)) {
-			if (r > s && (r[-1] == ' ' && r > s + 1 && (r[-2] == ':' || r[-2] == '='))) { r += 2; while (strchr("0123456789abcdef", *r) && *r) r++; *w++ = 'A'; continue; }
+		if (r[0] == '0' && r[1] == 'x' && strspn(r + 2, "0123456789abcdef") >= 8) {
+			r += 2 + strspn(r + 2, "0123456789abcdef");
+			*w++ = 'A';
+			continue;
 		}
 		*w++ = *r++;
 	}
