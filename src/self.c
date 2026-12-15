@@ -5,8 +5,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
-#include <mach-o/getsect.h>
-#include <mach-o/ldsyms.h>
+#include <mach-o/loader.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 
@@ -83,10 +82,18 @@ XPC_EXPORT xpc_object_t xpc_bundle_create_main(void)
 	} else {
 		char *slash = strrchr(real, '/');
 		b->path = strndup(real, slash ? (size_t)(slash - real) : strlen(real));
-		unsigned long size = 0;
-		const struct mach_header_64 *main_header = (const void *)_dyld_get_image_header(0);
-		const uint8_t *s = getsectiondata(main_header, "__TEXT", "__info_plist", &size);
-		if (s) b->info = xpc_create_from_plist(s, size);
+		// the section of the main program, found in its load commands
+		const struct mach_header_64 *mh = (const void *)_dyld_get_image_header(0);
+		intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+		const struct load_command *lc = (const void *)(mh + 1);
+		for (uint32_t i = 0; mh && i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
+			if (lc->cmd != LC_SEGMENT_64) continue;
+			const struct segment_command_64 *seg = (const void *)lc;
+			const struct section_64 *sec = (const void *)(seg + 1);
+			for (uint32_t k = 0; k < seg->nsects; k++)
+				if (!strncmp(sec[k].segname, "__TEXT", 16) && !strncmp(sec[k].sectname, "__info_plist", 16))
+					b->info = xpc_create_from_plist((const void *)(sec[k].addr + slide), sec[k].size);
+		}
 	}
 	if (!b->info) b->info = xpc_dictionary_create(NULL, NULL, 0);
 	return (xpc_object_t)b;
