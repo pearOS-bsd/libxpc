@@ -48,6 +48,7 @@ for t in foundation_test tools.sh; do
 	grep -q "<.*> .*$(basename $T)/lib/libxpc.dylib" $T/$t.ours.err || { echo "FAIL: $t did not load ours"; rc=1; }
 	echo "-- $t with Apple's (exit $a):"; cat $T/$t.apple
 	report "$t" $T/$t.apple $T/$t.ours $o
+	[ -s $T/diff ] && grep -v '^dyld' $T/$t.ours.err | grep -v '^libxpc:' | tail -5
 	grep -h "^libxpc:" $T/$t.ours.err | sort | uniq -c
 	if [ $o != 0 ] && [ $t = foundation_test ]; then
 		lldb --batch -o "settings set target.env-vars DYLD_LIBRARY_PATH=$T/lib" -o run -k "bt all" -k quit $T/$t 2>&1 | grep -E 'stop reason|frame #' | head -30
