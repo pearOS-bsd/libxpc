@@ -204,3 +204,25 @@ XPC_EXPORT const char *bootstrap_strerror(kern_return_t r)
 	default: return mach_error_string(r);
 	}
 }
+
+/* ---- vproc: the old names for questions to launchd; NULL is success, as in <vproc.h> ---- */
+#define ROUTINE_SWAP_STRING 0x12d
+XPC_EXPORT void *vproc_swap_string(void *vproc, int key, const char *in, char **out)
+{
+	(void)vproc;
+	if (in || !out) return (void *)vproc_swap_string;	// setting is not supported
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_uint64(d, "outgsk", (uint64_t)key);
+	xpc_dictionary_set_value(d, "self", xpc_bool_create(true));
+	xpc_dictionary_set_uint64(d, "type", 7);
+	xpc_dictionary_set_value(d, "get", xpc_bool_create(true));
+	xpc_dictionary_set_mach_send(d, "domain-port", bootstrap_port);
+	int err = routine(bootstrap_port, 0x40000000 | ROUTINE_SWAP_STRING, d, &reply);
+	xpc_release(d);
+	const char *v = err ? NULL : xpc_dictionary_get_string(reply, "out");
+	if (v) *out = strdup(v);
+	void *r = v ? NULL : (void *)vproc_swap_string;
+	if (reply) xpc_release(reply);
+	return r;
+}
