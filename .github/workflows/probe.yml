@@ -1,0 +1,16 @@
+name: probe Apple's libxpc
+on:
+  push:
+    paths: ['test/probe/**', '.github/workflows/probe.yml']
+  workflow_dispatch:
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh test/probe/run.sh
