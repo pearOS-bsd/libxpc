@@ -112,7 +112,9 @@ static void invalidate(struct conn *c)
 // the other side went away
 static void peer_died(struct conn *c)
 {
-	if (c->kind != CLIENT_NAMED) { invalidate(c); return; }
+	// a peer is over; a client is told "interrupted" (a named one looks the name up again with its next message; one made from an endpoint
+	// cannot, and becomes invalid then)
+	if (c->kind == PEER) { invalidate(c); return; }
 	pthread_mutex_lock(&c->lock);
 	drop_ports(c);
 	drop_send(c->service);

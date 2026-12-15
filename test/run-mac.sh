@@ -45,6 +45,12 @@ for pair in apple:apple apple:ours ours:apple ours:ours; do
 	if [ $c = ours ]; then DYLD_LIBRARY_PATH=$T/lib $T/xpc_test client org.pearos.xpctest > $T/c.$pair 2> $T/c.err; o=$?; loaded $T/c.err
 	else $T/xpc_test client org.pearos.xpctest > $T/c.$pair 2> $T/c.err; o=$?; fi
 	sleep 1
+	if [ $o != 0 ]; then
+		echo "-- the client of $pair ended with $o:"; grep -v "^xpc_dictionary" $T/c.err | tail -5; echo "-- server stderr:"; tail -5 $T/server.err
+		env=""; [ $c = ours ] && env="-o 'settings set target.env-vars DYLD_LIBRARY_PATH=$T/lib'"
+		if [ $s = ours ]; then job "$ourenv"; else job ""; fi
+		eval "lldb --batch $env -o run -k 'bt all' -k quit -- $T/xpc_test client org.pearos.xpctest" 2>&1 | grep -E 'stop reason|frame #|error|API' | head -30
+	fi
 	[ $s = ours ] && loaded $T/server.err
 	sort $T/server.log > $T/s.$pair
 	if [ $pair = apple:apple ]; then echo "-- Apple client, Apple server (exit $o)"; cat $T/c.$pair; echo "-- server:"; cat $T/s.$pair; [ $o = 0 ] || rc=1
