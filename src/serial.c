@@ -62,8 +62,13 @@ static void put_value(struct out *o, xpc_object_t v)
 		if (d->len > OOL_LIMIT) {
 			memory_object_size_t size = d->len;
 			mach_port_t entry = MACH_PORT_NULL;
-			if (mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)(uintptr_t)d->p, VM_PROT_READ | MAP_MEM_VM_COPY, &entry, MACH_PORT_NULL))
-				{ o->failed = true; return; }
+			// a memory entry starts at a page: copy the bytes to pages of their own first
+			vm_address_t pages = 0;
+			if (vm_allocate(mach_task_self(), &pages, d->len, VM_FLAGS_ANYWHERE)) { o->failed = true; return; }
+			memcpy((void *)pages, d->p, d->len);
+			kern_return_t kr = mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)pages, VM_PROT_READ | MAP_MEM_VM_COPY, &entry, MACH_PORT_NULL);
+			vm_deallocate(mach_task_self(), pages, d->len);
+			if (kr) { o->failed = true; return; }
 			put_port(o, entry, MACH_MSG_TYPE_MOVE_SEND);
 		} else {
 			put(o, d->p, d->len);

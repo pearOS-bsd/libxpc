@@ -12,7 +12,7 @@ __attribute__((objc_root_class))
 	int ref_cnt;
 	int xref_cnt;
 }
-- (void)_dispose;
+- (void)dealloc;
 @end
 
 @interface OS_xpc_object : OS_object
@@ -38,7 +38,8 @@ static id description_string(void *o)
 }
 
 @implementation OS_xpc_object
-- (void)_dispose { xpc_dispose_contents((xpc_object_t)self); [super _dispose]; }
+// libdispatch ends an os_object with -dealloc when its last reference goes
+- (void)dealloc { xpc_dispose_contents((xpc_object_t)self); [super dealloc]; }
 - (id)description { return description_string((void *)self); }
 - (id)debugDescription { return description_string((void *)self); }
 @end
