@@ -56,7 +56,9 @@ XPC_EXPORT xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint64_t flags
 XPC_EXPORT xpc_pipe_t xpc_pipe_create(const char *name, uint64_t flags)
 {
 	mach_port_t port = MACH_PORT_NULL;
-	if (xpc_launchd_lookup(name, &port, 0, 0)) return NULL;
+	int e = xpc_launchd_lookup(name, &port, 0, 0);
+	XPC_LOG("xpc_pipe_create(%s, %llx): %d\n", name, (unsigned long long)flags, e);
+	if (e) return NULL;
 	return (xpc_pipe_t)pipe_new(port, flags);
 }
 XPC_EXPORT void xpc_pipe_invalidate(xpc_pipe_t x)
@@ -69,7 +71,9 @@ XPC_EXPORT int xpc_pipe_routine(xpc_pipe_t x, xpc_object_t msg, xpc_object_t *re
 {
 	struct pipe *p = (void *)x;
 	if (!MACH_PORT_VALID(p->port)) return EPIPE;
-	return routine(p->port, 0x40000000, msg, reply);
+	int e = routine(p->port, 0x40000000, msg, reply);
+	XPC_LOG("xpc_pipe_routine: %d\n", e);
+	return e;
 }
 XPC_EXPORT int xpc_pipe_routine_with_flags(xpc_pipe_t x, xpc_object_t msg, xpc_object_t *reply, uint64_t flags)
 {
@@ -162,6 +166,7 @@ int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags)
 }
 static kern_return_t look_up(mach_port_t bp, const char *name, mach_port_t *sp, pid_t pid, uint64_t flags)
 {
+	XPC_LOG("bootstrap_look_up(%s)\n", name);
 	static const unsigned char zero[16];
 	xpc_object_t d = request(name, flags);
 	xpc_dictionary_set_uuid(d, "instance", zero);

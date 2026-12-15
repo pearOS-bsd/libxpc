@@ -131,4 +131,6 @@ int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags);
 
 // description.c
 char *xpc_copy_description(xpc_object_t o);
+// PEAR_XPC_TRACE=2 says what the library does with launchd and pipes
+#define XPC_LOG(...) do { static int lv = -1; if (lv < 0) { const char *e = getenv("PEAR_XPC_TRACE"); lv = e ? atoi(e) : 0; } if (lv > 1) fprintf(stderr, "libxpc: " __VA_ARGS__); } while (0)
 #endif
