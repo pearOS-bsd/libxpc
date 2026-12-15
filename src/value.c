@@ -24,7 +24,7 @@ XPC_EXPORT xpc_type_t xpc_get_type(xpc_object_t o) { return o->isa; }
 
 // the name in xpc_type_get_name is the one of the C type, with blanks for mach rights as Apple prints them
 static const struct { xpc_type_t t; const char *name; uint32_t wire; } types[] = {
-#define T(n, id) { XT(n), #n, id },
+#define T(n, id) { (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n, #n, id },
 	XPC_CLASSES(T)
 #undef T
 };
@@ -37,7 +37,7 @@ XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
 	return "(unknown)";
 }
 
-#define IS(o, n) ((o) && (o)->isa == XT(n))
+#define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
 
 static void *num(xpc_type_t t)
 {
@@ -426,10 +426,10 @@ XPC_EXPORT size_t xpc_hash(xpc_object_t o)
 
 /* ---- errors ---- */
 XPC_EXPORT const char *const _xpc_error_key_description = "XPCErrorDescription";
-#define ERRSTR(n, s) \
-	static struct xpc_string_s n##_s = { ISA(string), .s = (char *)s, .len = sizeof s - 1 }; \
-	static struct xpc_entry n##_e[1] = { { (char *)"XPCErrorDescription", (xpc_object_t)&n##_s } }; \
-	XPC_EXPORT struct xpc_dict_s _xpc_error_##n = { ISA(error), .e = n##_e, .n = 1, .cap = 1 };
+#define ERRSTR(who, s) \
+	static struct xpc_string_s who##_s = { ISA(string), .s = (char *)s, .len = sizeof s - 1 }; \
+	static struct xpc_entry who##_e[1] = { { (char *)"XPCErrorDescription", (xpc_object_t)&who##_s } }; \
+	XPC_EXPORT struct xpc_dict_s _xpc_error_##who = { ISA(error), .e = who##_e, .n = 1, .cap = 1 };
 ERRSTR(connection_invalid, "Connection invalid")
 ERRSTR(connection_interrupted, "Connection interrupted")
 ERRSTR(termination_imminent, "Termination imminent")
