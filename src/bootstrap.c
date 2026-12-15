@@ -21,6 +21,7 @@ extern mach_port_t bootstrap_port;
 #define BOOTSTRAP_NO_CHILDREN 1106
 
 struct pipe { XPC_HEADER; mach_port_t port; uint64_t flags; };
+static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags);
 
 static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_object_t *reply)
 {
