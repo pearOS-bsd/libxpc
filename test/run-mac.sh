@@ -37,7 +37,7 @@ cat > $T/tools.sh <<EOF
 $T/defaults write org.pearos.xpc-tools k -int 5; $T/defaults read org.pearos.xpc-tools k; $T/defaults delete org.pearos.xpc-tools; echo defaults \$?
 echo '{"a":[1,2]}' | $T/plutil -convert xml1 -o - -
 $T/curl -s file:///etc/shells
-$T/curl -s -o /dev/null -w 'https %{http_code}\n' https://github.com/robots.txt
+$T/curl -sS -o /dev/null -w 'https %{http_code}\n' https://github.com/robots.txt
 $T/sips -s format png $T/in.ppm --out $T/out.png >/dev/null && $T/sips -g pixelWidth -g format $T/out.png | tail -2
 EOF
 chmod +x $T/tools.sh
