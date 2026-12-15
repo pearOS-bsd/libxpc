@@ -7,7 +7,7 @@ D=$(cd "$(dirname "$0")" && pwd); LIB=$1; [ -f "$LIB" ] || { echo "usage: $0 lib
 T=$(mktemp -d /tmp/pear-xpc.XXXXXX) || exit 1; T=$(cd $T && pwd -P); dom=gui/$(id -u)
 trap 'launchctl bootout $dom/org.pearos.xpctest 2>/dev/null; rm -rf $T' EXIT
 mkdir $T/lib; cp "$LIB" $T/lib/libxpc.dylib; codesign -f -s - $T/lib/libxpc.dylib || exit 1
-clang -w -O1 $D/xpc_test.c -o $T/xpc_test || exit 1
+clang -w -O1 $D/xpc_test.c -framework CoreFoundation -o $T/xpc_test || exit 1
 export XPC_WHICH=1
 rc=0
 loaded() { grep -q "xpc_dictionary_create is in $T/lib/libxpc.dylib" $1 || { echo "FAIL: ours was not the library in use ($1)"; rc=1; }; }

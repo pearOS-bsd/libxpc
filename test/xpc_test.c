@@ -4,6 +4,7 @@
 //   xpc_test server NAME        launchd job: a listener
 //   xpc_test client NAME        talks to it
 #include <xpc/xpc.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <servers/bootstrap.h>
@@ -345,6 +346,26 @@ static void pipes(void)
 	printf("pipe_routine %d answer %s\n", e, a ? xpc_dictionary_get_string(a, "a") : "none");
 }
 
+extern xpc_object_t xpc_create_from_plist(const void *, size_t);
+extern xpc_object_t xpc_copy_entitlements_for_self(void);
+extern bool _availability_version_check(uint32_t, const uint32_t (*)[2]);
+static void plists(void)
+{
+	const char *xml = "<?xml version=\"1.0\"?><!DOCTYPE plist><plist version=\"1.0\"><dict><key>s</key><string>a &amp; b</string><key>i</key><integer>-5</integer>"
+	    "<key>t</key><true/><key>a</key><array><false/><integer>9</integer></array><key>d</key><data>cGVhcg==</data><key>r</key><real>2.5</real><key>e</key><dict/></dict></plist>";
+	xpc_object_t x = xpc_create_from_plist(xml, strlen(xml));
+	if (x) show("xml plist", x); else puts("xml plist: NULL");
+	CFDataRef in = CFDataCreate(NULL, (const UInt8 *)xml, strlen(xml));
+	CFPropertyListRef pl = CFPropertyListCreateWithData(NULL, in, 0, NULL, NULL);
+	CFDataRef bin = CFPropertyListCreateData(NULL, pl, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
+	x = xpc_create_from_plist(CFDataGetBytePtr(bin), CFDataGetLength(bin));
+	if (x) show("binary plist", x); else puts("binary plist: NULL");
+	CHECK(xpc_create_from_plist("garbage", 7) == NULL);
+	CHECK(xpc_get_type(xpc_copy_entitlements_for_self()) == XPC_TYPE_DICTIONARY);
+	uint32_t old[1][2] = { { 1, 0x000a0000 } }, future[1][2] = { { 1, 0x00630000 } };
+	printf("available: %d %d\n", _availability_version_check(1, old), _availability_version_check(1, future));
+}
+
 static void bootstrap_errors(void)
 {
 	mach_port_t p = 0;
@@ -380,6 +401,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	values();
+	plists();
 	pipes();
 	bootstrap_errors();
 	in_process = 1;

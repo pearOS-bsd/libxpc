@@ -120,6 +120,11 @@ void xpc_connection_cancel(xpc_connection_t c);
 void xpc_connection_dispose(xpc_connection_t c);
 xpc_object_t xpc_endpoint_create(xpc_connection_t c);
 
+// plist.c, self.c
+xpc_object_t xpc_create_from_plist(const void *data, size_t len);
+void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *token);
+void xpc_bundle_dispose(xpc_object_t o);
+
 // bootstrap.c
 int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid);
 int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags);
