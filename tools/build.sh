@@ -21,7 +21,7 @@ fi
 for f in $R/src/*.c; do $CC $TGT $CFL -std=gnu11 -c $f -o $B/$(basename $f .c).o; done
 $CC $TGT $CFL -fobjc-runtime=macosx-14.0 -fno-objc-arc -c $R/src/object.m -o $B/object_m.o
 NM=$NM sh $R/tools/stubs.sh $B
-$CC $TGT -c $B/stubs.s -o $B/stubs.o
+$CC --target=x86_64-apple-macosx14.0 -c $B/stubs.s -o $B/stubs.o
 
 # the type pointers are the class objects
 ALIAS="-alias _OBJC_CLASS_\$_OS_xpc_object __xpc_type_base"
