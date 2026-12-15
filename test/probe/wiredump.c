@@ -157,6 +157,10 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	if (!strcmp(argv[1], "child")) {
+		extern void *vproc_swap_string(void *, int, const char *, char **);
+		char *name = NULL;
+		void *e = vproc_swap_string(NULL, 6 /* VPROC_GSK_MGR_NAME */, NULL, &name);
+		printf("child: manager name %p %s\n", e, name ? name : "(null)");
 		mach_port_t sp = 0;
 		kern_return_t kr = bootstrap_look_up(bootstrap_port, "com.apple.cfprefsd.daemon", &sp);
 		printf("child: look_up 0x%x port %s\n", kr, sp ? "yes" : "no");

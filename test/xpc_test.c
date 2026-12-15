@@ -74,7 +74,8 @@ static void show(const char *what, xpc_object_t d)
 			for (size_t i = 0; i < xpc_data_get_length(v); i++) sum = sum * 31 + p[i];
 			snprintf(val, sizeof val, "%zu bytes, sum %lx", xpc_data_get_length(v), sum);
 		} else if (t == XPC_TYPE_UUID) { const uint8_t *u = xpc_uuid_get_bytes(v); snprintf(val, sizeof val, "%d..%d", u[0], u[15]); }
-		else if (t == XPC_TYPE_ARRAY) snprintf(val, sizeof val, "%zu elements [%d '%s' %lld]", xpc_array_get_count(v), xpc_array_get_bool(v, 0), xpc_array_get_string(v, 1), xpc_array_get_int64(v, 2));
+		else if (t == XPC_TYPE_ARRAY) snprintf(val, sizeof val, "%zu elements [%d '%s' %lld]", xpc_array_get_count(v), xpc_array_get_bool(v, 0),
+		    xpc_array_get_count(v) > 2 ? xpc_array_get_string(v, 1) : "-", xpc_array_get_count(v) > 2 ? xpc_array_get_int64(v, 2) : 0);
 		else if (t == XPC_TYPE_DICTIONARY) snprintf(val, sizeof val, "%zu keys", xpc_dictionary_get_count(v));
 		if (n < 64) asprintf(&lines[n++], "%s: %s %s %s", what, k, xpc_type_get_name(t), val);
 		return true;
