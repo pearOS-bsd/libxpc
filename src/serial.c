@@ -211,7 +211,9 @@ static xpc_object_t get_value(struct in *s)
 			mach_port_t entry = get_port(s);
 			vm_address_t a = 0;
 			if (s->failed) break;
-			if (!vm_map(mach_task_self(), &a, n, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE)) {
+			kern_return_t kr = vm_map(mach_task_self(), &a, n, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE);
+			if (kr && getenv("PEAR_XPC_TRACE")) fprintf(stderr, "libxpc: vm_map of %u bytes: %s (port %x)\n", n, mach_error_string(kr), entry);
+			if (!kr) {
 				r = xpc_data_create((const void *)a, n);
 				vm_deallocate(mach_task_self(), a, n);
 			} else {
@@ -321,6 +323,8 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 	if (magic[0] == XPC_WIRE_MAGIC && magic[1] == XPC_WIRE_VERSION) {
 		struct in s = { (uint8_t *)h + off + 8, (uint8_t *)h + h->msgh_size, ports, nports, 0, false, 0 };
 		out->msg = get_value(&s);
+		if (!out->msg && getenv("PEAR_XPC_TRACE")) fprintf(stderr, "libxpc: cannot read a message (offset %zu of %zu, port %zu of %zu)\n",
+		    (size_t)(s.p - (const uint8_t *)h) - off, (size_t)h->msgh_size - off, s.next, s.nports);
 		for (size_t i = 0; i < nports; i++)	// rights that no value took
 			if (ports[i].name) mach_port_deallocate(mach_task_self(), ports[i].name);
 		// the reply port is the send-once right of the header

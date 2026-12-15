@@ -241,7 +241,9 @@ static void client(xpc_connection_t c, int same_process)
 	xpc_dictionary_set_data(body, "limit1", big, 0x4001);
 	xpc_dictionary_set_value(m, "body", body);
 	r = xpc_connection_send_message_with_reply_sync(c, m);
-	show("big", xpc_dictionary_get_value(r, "body"));
+	CHECK(xpc_get_type(r) == XPC_TYPE_DICTIONARY);
+	if (xpc_dictionary_get_value(r, "body")) show("big", xpc_dictionary_get_value(r, "body"));
+	else printf("big: no body\n");
 
 	// replies arrive on a queue, in order of the requests
 	dispatch_queue_t q = dispatch_queue_create("replies", NULL);

@@ -32,7 +32,7 @@ job() {	# DYLD_LIBRARY_PATH of the server
 <plist version="1.0"><dict><key>Label</key><string>org.pearos.xpctest</string>
 <key>ProgramArguments</key><array><string>$T/xpc_test</string><string>server</string><string>org.pearos.xpctest</string></array>
 <key>MachServices</key><dict><key>org.pearos.xpctest</key><true/></dict>
-<key>EnvironmentVariables</key><dict><key>XPC_WHICH</key><string>1</string>$1</dict>
+<key>EnvironmentVariables</key><dict><key>XPC_WHICH</key><string>1</string><key>PEAR_XPC_TRACE</key><string>1</string>$1</dict>
 <key>StandardOutPath</key><string>$T/server.log</string><key>StandardErrorPath</key><string>$T/server.err</string></dict></plist>
 P
 	rm -f $T/server.log $T/server.err
@@ -42,7 +42,7 @@ ourenv="<key>DYLD_LIBRARY_PATH</key><string>$T/lib</string>"
 for pair in apple:apple apple:ours ours:apple ours:ours; do
 	c=${pair%:*}; s=${pair#*:}
 	if [ $s = ours ]; then job "$ourenv"; else job ""; fi
-	if [ $c = ours ]; then DYLD_LIBRARY_PATH=$T/lib $T/xpc_test client org.pearos.xpctest > $T/c.$pair 2> $T/c.err; o=$?; loaded $T/c.err
+	if [ $c = ours ]; then PEAR_XPC_TRACE=1 DYLD_LIBRARY_PATH=$T/lib $T/xpc_test client org.pearos.xpctest > $T/c.$pair 2> $T/c.err; o=$?; loaded $T/c.err
 	else $T/xpc_test client org.pearos.xpctest > $T/c.$pair 2> $T/c.err; o=$?; fi
 	sleep 1
 	if [ $o != 0 ]; then
@@ -52,6 +52,7 @@ for pair in apple:apple apple:ours ours:apple ours:ours; do
 		eval "lldb --batch $env -o run -k 'bt all' -k quit -- $T/xpc_test client org.pearos.xpctest" 2>&1 | grep -E 'stop reason|frame #|error|API' | head -30
 	fi
 	[ $s = ours ] && loaded $T/server.err
+	grep -h "^libxpc: [cv]" $T/c.err $T/server.err | sort | uniq -c
 	sort $T/server.log > $T/s.$pair
 	if [ $pair = apple:apple ]; then echo "-- Apple client, Apple server (exit $o)"; cat $T/c.$pair; echo "-- server:"; cat $T/s.$pair; [ $o = 0 ] || rc=1
 	else report "$c client, $s server" $T/c.apple:apple $T/c.$pair $o; report "$c client, $s server: server side" $T/s.apple:apple $T/s.$pair 0; fi
