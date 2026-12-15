@@ -195,7 +195,7 @@ static void listen_on(xpc_connection_t l)
 		if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
 		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
 			if (xpc_get_type(m) == XPC_TYPE_DICTIONARY) serve(peer, m);
-			else printf("server: peer %s\n", xpc_dictionary_get_string(m, XPC_ERROR_KEY_DESCRIPTION));
+			else if (!in_process) printf("server: peer %s\n", xpc_dictionary_get_string(m, XPC_ERROR_KEY_DESCRIPTION));
 		});
 		xpc_connection_resume(peer);
 	});
@@ -209,12 +209,17 @@ static xpc_object_t request(const char *op)
 	return d;
 }
 
+static char events[8][64];		// events and replies arrive on different queues: kept here, printed at fixed places
+static int nevents, printed;
+static void print_events(void) { while (printed < nevents) printf("client event: %s\n", events[printed++]); }
+static int in_process;
+
 static void client(xpc_connection_t c, int same_process)
 {
 	dispatch_semaphore_t got = dispatch_semaphore_create(0), event = dispatch_semaphore_create(0), bar = dispatch_semaphore_create(0);
 	xpc_connection_set_event_handler(c, ^(xpc_object_t o) {
-		if (xpc_get_type(o) == XPC_TYPE_DICTIONARY) printf("client event: %s\n", xpc_dictionary_get_string(o, "event"));
-		else printf("client event: %s\n", xpc_dictionary_get_string(o, XPC_ERROR_KEY_DESCRIPTION));
+		const char *t = xpc_dictionary_get_string(o, xpc_get_type(o) == XPC_TYPE_DICTIONARY ? "event" : XPC_ERROR_KEY_DESCRIPTION);
+		if (nevents < 8) strlcpy(events[nevents++], t ? t : "?", sizeof events[0]);
 		dispatch_semaphore_signal(event);
 	});
 	xpc_connection_resume(c);
@@ -299,17 +304,22 @@ static void client(xpc_connection_t c, int same_process)
 	while (dispatch_semaphore_wait(event, DISPATCH_TIME_NOW) == 0) {}
 	r = xpc_connection_send_message_with_reply_sync(c, request("push"));
 	CHECK(WAIT(event));
+	print_events();
 
 	m = request("cancel");
+	static char last[64];
 	xpc_connection_send_message_with_reply(c, m, q, ^(xpc_object_t a) {
-		printf("reply when the server cancels: %s\n", xpc_dictionary_get_string(a, XPC_ERROR_KEY_DESCRIPTION));
+		strlcpy(last, xpc_dictionary_get_string(a, XPC_ERROR_KEY_DESCRIPTION), sizeof last);
 		dispatch_semaphore_signal(got);
 	});
 	CHECK(WAIT(got));
 	CHECK(WAIT(event));
+	printf("reply when the server cancels: %s\n", last);
 	usleep(200000);
+	print_events();
 	xpc_connection_cancel(c);
 	CHECK(WAIT(event));
+	print_events();
 	r = xpc_connection_send_message_with_reply_sync(c, request("echo"));
 	printf("after cancel: %s\n", xpc_dictionary_get_string(r, XPC_ERROR_KEY_DESCRIPTION));
 }
@@ -372,6 +382,7 @@ int main(int argc, char **argv)
 	values();
 	pipes();
 	bootstrap_errors();
+	in_process = 1;
 	xpc_connection_t l = xpc_connection_create(NULL, NULL);
 	listen_on(l);
 	client(xpc_connection_create_from_endpoint(xpc_endpoint_create(l)), 1);

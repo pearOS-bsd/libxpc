@@ -66,7 +66,7 @@ static void put_value(struct out *o, xpc_object_t v)
 			vm_address_t pages = 0;
 			if (vm_allocate(mach_task_self(), &pages, d->len, VM_FLAGS_ANYWHERE)) { o->failed = true; return; }
 			memcpy((void *)pages, d->p, d->len);
-			kern_return_t kr = mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)pages, VM_PROT_READ | MAP_MEM_VM_COPY, &entry, MACH_PORT_NULL);
+			kern_return_t kr = mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)pages, VM_PROT_DEFAULT | VM_PROT_IS_MASK | MAP_MEM_VM_COPY, &entry, MACH_PORT_NULL);
 			vm_deallocate(mach_task_self(), pages, d->len);
 			if (kr) { o->failed = true; return; }
 			put_port(o, entry, MACH_MSG_TYPE_MOVE_SEND);
@@ -211,7 +211,8 @@ static xpc_object_t get_value(struct in *s)
 			mach_port_t entry = get_port(s);
 			vm_address_t a = 0;
 			if (s->failed) break;
-			kern_return_t kr = vm_map(mach_task_self(), &a, n, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE);
+			kern_return_t kr = vm_map(mach_task_self(), &a, n, 0, VM_FLAGS_ANYWHERE, entry, 0, TRUE,
+			    VM_PROT_DEFAULT | VM_PROT_IS_MASK, VM_PROT_DEFAULT | VM_PROT_IS_MASK, VM_INHERIT_NONE);
 			if (kr && getenv("PEAR_XPC_TRACE")) fprintf(stderr, "libxpc: vm_map of %u bytes: %s (port %x)\n", n, mach_error_string(kr), entry);
 			if (!kr) {
 				r = xpc_data_create((const void *)a, n);
