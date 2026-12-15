@@ -139,6 +139,7 @@ static void values(void)
 	CHECK(xpc_get_type(XPC_ERROR_CONNECTION_INVALID) == XPC_TYPE_ERROR);
 }
 
+static int in_process;
 // what the server does with a message: the same for the listener in this process and for the launchd job
 static void serve(xpc_connection_t peer, xpc_object_t m)
 {
@@ -212,7 +213,6 @@ static xpc_object_t request(const char *op)
 static char events[8][64];		// events and replies arrive on different queues: kept here, printed at fixed places
 static int nevents, printed;
 static void print_events(void) { while (printed < nevents) printf("client event: %s\n", events[printed++]); }
-static int in_process;
 
 static void client(xpc_connection_t c, int same_process)
 {
