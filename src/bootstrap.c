@@ -29,9 +29,12 @@ static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_obj
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rp)) return ENOMEM;
 	int err = EPIPE;
 	kern_return_t kr = xpc_send(port, MACH_MSG_TYPE_COPY_SEND, rp, MACH_MSG_TYPE_MAKE_SEND_ONCE, id, msg, 0, 0);
+	XPC_LOG("routine %x: send %x\n", id, kr);
 	if (!kr) {
 		struct xpc_received r;
-		if (!xpc_recv(rp, 0, 0, &r) && r.msg) {
+		kern_return_t kr2 = xpc_recv(rp, 0, 0, &r);
+		XPC_LOG("routine %x: receive %x id %x msg %p\n", id, kr2, r.id, (void *)r.msg);
+		if (!kr2 && r.msg) {
 			if (MACH_PORT_VALID(r.reply)) mach_port_deallocate(mach_task_self(), r.reply);
 			*reply = r.msg;
 			err = 0;
