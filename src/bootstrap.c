@@ -59,7 +59,8 @@ XPC_EXPORT xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint64_t flags
 XPC_EXPORT xpc_pipe_t xpc_pipe_create(const char *name, uint64_t flags)
 {
 	mach_port_t port = MACH_PORT_NULL;
-	int e = xpc_launchd_lookup(name, &port, 0, 0);
+	// flag 2 is the privileged pipe: the name is looked up in the system domain (libxpc: _xpc_pipe_create)
+	int e = lookup_endpoint(name, &port, flags & 2 ? 1 : 7, (flags & 2) << 2);
 	XPC_LOG("xpc_pipe_create(%s, %llx): %d\n", name, (unsigned long long)flags, e);
 	if (e) return NULL;
 	return (xpc_pipe_t)pipe_new(port, flags);
@@ -112,15 +113,16 @@ XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t fl
 XPC_EXPORT int xpc_pipe_routine_reply(xpc_object_t reply) { return xpc_send_reply(reply) ? 0 : EINVAL; }
 
 /* ---- launchd ---- */
-static xpc_object_t request(const char *name, uint64_t flags)
+static xpc_object_t request_type(const char *name, uint64_t flags, uint64_t type)
 {
 	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);
 	xpc_dictionary_set_uint64(d, "handle", 0);
 	xpc_dictionary_set_uint64(d, "flags", flags);
 	xpc_dictionary_set_string(d, "name", name);
-	xpc_dictionary_set_uint64(d, "type", 7);
+	xpc_dictionary_set_uint64(d, "type", type);
 	return d;
 }
+static xpc_object_t request(const char *name, uint64_t flags) { return request_type(name, flags, 7); }
 // the right of the answer's "port", taken out of its object
 static int port_answer(xpc_object_t reply, xpc_type_t type, mach_port_t *port)
 {
@@ -154,13 +156,18 @@ static kern_return_t boot_error(int err)
 	default: return err;
 	}
 }
+// type 7 is a service of the caller's own domain, type 1 one of the system (privileged pipes)
+static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags)
+{
+	xpc_object_t d = request_type(name, flags, type);
+	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
+	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
+}
 int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid)
 {
-	xpc_object_t d = request(name, 0);
-	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
 	(void)uid;
 	(void)flags;
-	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
+	return lookup_endpoint(name, port, 7, 0);
 }
 int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags)
 {
