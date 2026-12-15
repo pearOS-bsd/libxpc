@@ -4,8 +4,9 @@
 Apple's, which is closed).  It speaks Apple's wire protocol (`docs/WIRE.md`): Apple's clients talk to our servers and ours to Apple's.
 
 ## Status (2026-12-15)
-**Implemented: about 170 of the 800 names** that Apple's library exports (`tools/build.sh` prints the count).  The other names exist, so
-that every program binds, and answer 0; `PEAR_XPC_TRACE=1` names the ones a program calls.
+**Real: 197 of the 800 names** that Apple's library exports (about 30 of them are class and type symbols); **87 of the 87** that our own
+programs import, 129 of the 146 that the cache's libSystem, CoreFoundation and Foundation import.  The other names exist, so that every
+program binds, and answer 0 (`stubs.txt` of the build lists them; `PEAR_XPC_TRACE=1` names the ones a program calls).
 
 Implemented: values (null, bool, int64, uint64, double, date, data, string, uuid, fd, shmem, mach send, array, dictionary), copy,
 equality, hash, description; wire format; connections (named, anonymous, endpoint, listener, replies, barrier, cancel, errors, peer
