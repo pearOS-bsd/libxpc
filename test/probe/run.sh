@@ -3,7 +3,7 @@
 set -x
 D=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d /tmp/pear-xpc.XXXXXX)
 clang -w -fno-objc-arc $D/wiredump.c -o $T/wiredump || exit 1
-$T/wiredump pipe
+$T/wiredump launchd
 cat > $T/j.plist <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>Label</key><string>org.pearos.wiredump</string>

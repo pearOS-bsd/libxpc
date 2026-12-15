@@ -14,6 +14,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <spawn.h>
+extern char **environ;
 
 typedef void *xpc_pipe_t;
 extern xpc_pipe_t xpc_pipe_create_from_port(mach_port_t, uint64_t);
@@ -152,6 +154,32 @@ int main(int argc, char **argv) {
 		pthread_create(&t, NULL, look_thread, "com.apple.cfprefsd.daemon");
 		if (recv_dump(fake, "bootstrap_look_up known", 3000)) { relay(real); pthread_join(t, NULL); }
 		bootstrap_port = real;
+		return 0;
+	}
+	if (!strcmp(argv[1], "child")) {
+		mach_port_t sp = 0;
+		kern_return_t kr = bootstrap_look_up(bootstrap_port, "com.apple.cfprefsd.daemon", &sp);
+		printf("child: look_up 0x%x port %s\n", kr, sp ? "yes" : "no");
+		kr = bootstrap_look_up(bootstrap_port, "org.pearos.nope", &sp);
+		printf("child: look_up unknown %u %s\n", kr, bootstrap_strerror(kr));
+		kr = bootstrap_check_in(bootstrap_port, "org.pearos.nope", &sp);
+		printf("child: check_in unknown %u %s\n", kr, bootstrap_strerror(kr));
+		xpc_connection_t c = xpc_connection_create_mach_service("org.pearos.nope2", NULL, 0);
+		xpc_connection_set_event_handler(c, ^(xpc_object_t o) { printf("child event %s\n", xpc_copy_description(o)); });
+		xpc_connection_resume(c);
+		xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+		printf("child reply %s\n", xpc_copy_description(xpc_connection_send_message_with_reply_sync(c, m)));
+		return 0;
+	}
+	if (!strcmp(argv[1], "launchd")) {
+		mach_port_t real = bootstrap_port, fake = newport();
+		task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, fake);
+		char *av[] = { argv[0], "child", NULL }; pid_t pid;
+		posix_spawn(&pid, argv[0], NULL, NULL, av, environ);
+		task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, real);
+		printf("child pid 0x%x\n", pid);
+		for (int i = 0; i < 30 && recv_dump(fake, "to launchd", 3000); i++)
+			if (msg.h.msgh_remote_port) relay(real);
 		return 0;
 	}
 	if (argc > 2 && !strcmp(argv[1], "server")) {
