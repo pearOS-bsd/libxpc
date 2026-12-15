@@ -5,6 +5,8 @@
 #include <errno.h>
 
 #define OOL_LIMIT 0x4000
+// a message of this size or more (header, descriptors and payload) carries its whole payload out of line (libxpc: __xpc_serializer_pack)
+#define INLINE_LIMIT 0x3fbd
 
 struct out {
 	uint8_t *p;
@@ -132,20 +134,35 @@ int xpc_send(mach_port_t dest, mach_msg_type_name_t dest_disp, mach_port_t reply
 		return MACH_SEND_INVALID_DATA;
 	}
 	size_t head = sizeof(mach_msg_header_t) + (o.nports ? sizeof(mach_msg_body_t) + o.nports * sizeof *o.ports : 0);
-	size_t size = head + o.n;
+	bool ool = head + o.n >= INLINE_LIMIT;
+	vm_address_t region = 0;
+	if (ool) {
+		// the descriptor of the payload comes first, the ports after it
+		head = sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t) + sizeof(mach_msg_ool_descriptor_t) + o.nports * sizeof *o.ports;
+		if (vm_allocate(mach_task_self(), &region, o.n, VM_FLAGS_ANYWHERE)) abort();
+		memcpy((void *)region, o.p, o.n);
+	}
+	size_t size = head + (ool ? 0 : o.n);
 	mach_msg_header_t *h = calloc(1, size);
 	if (!h) abort();
-	h->msgh_bits = MACH_MSGH_BITS(dest_disp, reply ? reply_disp : 0) | (o.nports ? MACH_MSGH_BITS_COMPLEX : 0);
+	h->msgh_bits = MACH_MSGH_BITS(dest_disp, reply ? reply_disp : 0) | (o.nports || ool ? MACH_MSGH_BITS_COMPLEX : 0);
 	h->msgh_size = (mach_msg_size_t)size;
 	h->msgh_remote_port = dest;
 	h->msgh_local_port = reply;
 	h->msgh_id = id;
-	if (o.nports) {
+	if (o.nports || ool) {
 		mach_msg_body_t *b = (void *)(h + 1);
-		b->msgh_descriptor_count = (mach_msg_size_t)o.nports;
-		memcpy(b + 1, o.ports, o.nports * sizeof *o.ports);
+		b->msgh_descriptor_count = (mach_msg_size_t)(o.nports + ool);
+		char *d = (char *)(b + 1);
+		if (ool) {
+			mach_msg_ool_descriptor_t od = { .address = (void *)region, .deallocate = TRUE, .copy = MACH_MSG_VIRTUAL_COPY, .type = MACH_MSG_OOL_DESCRIPTOR,
+			    .size = (mach_msg_size_t)((o.n + vm_page_size - 1) & ~(size_t)(vm_page_size - 1)) };
+			memcpy(d, &od, sizeof od);
+			d += sizeof od;
+		}
+		if (o.nports) memcpy(d, o.ports, o.nports * sizeof *o.ports);
 	}
-	memcpy((char *)h + head, o.p, o.n);
+	if (!ool) memcpy((char *)h + head, o.p, o.n);
 	kern_return_t kr = mach_msg(h, MACH_SEND_MSG | opts, (mach_msg_size_t)size, 0, MACH_PORT_NULL, timeout, MACH_PORT_NULL);
 	// after a timeout the kernel gives the message back with its rights; mach_msg_destroy releases them
 	if (kr == MACH_SEND_TIMED_OUT || kr == MACH_SEND_INTERRUPTED || kr == MACH_SEND_INVALID_DEST) {
@@ -298,17 +315,28 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 
 	size_t off = sizeof *h, nports = 0;
 	mach_msg_port_descriptor_t *ports = NULL;
+	const uint8_t *ool = NULL;
+	size_t ool_size = 0;
 	if (h->msgh_bits & MACH_MSGH_BITS_COMPLEX) {
 		mach_msg_body_t *b = (void *)(h + 1);
-		nports = b->msgh_descriptor_count;
-		ports = (void *)(b + 1);
-		off += sizeof *b + nports * sizeof *ports;
-		for (size_t i = 0; i < nports; i++)
-			if (off > h->msgh_size || ports[i].type != MACH_MSG_PORT_DESCRIPTOR) {	// not a message of XPC
-				mach_msg_destroy(h);
-				free(h);
-				return KERN_SUCCESS;
+		size_t n = b->msgh_descriptor_count;
+		off += sizeof *b;
+		for (size_t i = 0; i < n; i++) {
+			mach_msg_type_descriptor_t *t = (void *)((char *)h + off);
+			if (off + sizeof(mach_msg_port_descriptor_t) > h->msgh_size) goto foreign;
+			if (i == 0 && t->type == MACH_MSG_OOL_DESCRIPTOR) {
+				mach_msg_ool_descriptor_t *od = (void *)t;
+				ool = od->address;
+				ool_size = od->size;
+				off += sizeof *od;
+			} else if (t->type == MACH_MSG_PORT_DESCRIPTOR) {
+				if (!ports) ports = (void *)t;
+				nports++;
+				off += sizeof *ports;
+			} else {
+				goto foreign;	// not a message of XPC
 			}
+		}
 	}
 	if (h->msgh_id == XPC_HANDSHAKE_MSGID) {
 		if (nports == 2) {
@@ -319,13 +347,15 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 		free(h);
 		return KERN_SUCCESS;
 	}
+	const uint8_t *body = ool ? ool : (const uint8_t *)h + off;
+	size_t body_size = ool ? ool_size : h->msgh_size - off;
 	uint32_t magic[2] = { 0, 0 };
-	if (h->msgh_size >= off + 8) memcpy(magic, (char *)h + off, 8);
+	if (body_size >= 8) memcpy(magic, body, 8);
 	if (magic[0] == XPC_WIRE_MAGIC && magic[1] == XPC_WIRE_VERSION) {
-		struct in s = { (uint8_t *)h + off + 8, (uint8_t *)h + h->msgh_size, ports, nports, 0, false, 0 };
+		struct in s = { body + 8, body + body_size, ports, nports, 0, false, 0 };
 		out->msg = get_value(&s);
 		if (!out->msg && getenv("PEAR_XPC_TRACE")) fprintf(stderr, "libxpc: cannot read a message (offset %zu of %zu, port %zu of %zu)\n",
-		    (size_t)(s.p - (const uint8_t *)h) - off, (size_t)h->msgh_size - off, s.next, s.nports);
+		    (size_t)(s.p - body), body_size, s.next, s.nports);
 		for (size_t i = 0; i < nports; i++)	// rights that no value took
 			if (ports[i].name) mach_port_deallocate(mach_task_self(), ports[i].name);
 		// the reply port is the send-once right of the header
@@ -334,7 +364,12 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 			h->msgh_remote_port = MACH_PORT_NULL;
 		}
 	}
+	if (ool) vm_deallocate(mach_task_self(), (vm_address_t)ool, ool_size);
 	if (MACH_PORT_VALID(h->msgh_remote_port)) mach_port_deallocate(mach_task_self(), h->msgh_remote_port);
+	free(h);
+	return KERN_SUCCESS;
+foreign:
+	mach_msg_destroy(h);
 	free(h);
 	return KERN_SUCCESS;
 }

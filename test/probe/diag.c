@@ -27,20 +27,6 @@ int main(void)
 	int (*a_recv)(mach_port_t, obj *, unsigned long long) = dlsym(h, "xpc_pipe_receive");
 	static unsigned char big[200000];
 	for (int i = 0; i < 200000; i++) big[i] = i * 7;
-	for (int k = 0; k < 2; k++) {	// what a message with much inline data looks like on the wire
-		mach_port_t p;
-		mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p);
-		mach_port_insert_right(mach_task_self(), p, p, MACH_MSG_TYPE_MAKE_SEND);
-		obj d = a_create(NULL, NULL, 0);
-		for (int i = 0; i < (k ? 5 : 1); i++) { char key[8]; snprintf(key, sizeof key, "k%d", i); a_set(d, key, big, 16000); }
-		a_send(a_pipe(p, 0), d);
-		static union { mach_msg_header_t h; unsigned char b[200000]; } m;
-		kern_return_t kr = mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof m, p, 0, 0);
-		printf("raw: kr %x bits %08x size %u id %08x\n", kr, m.h.msgh_bits, m.h.msgh_size, m.h.msgh_id);
-		unsigned *w = (unsigned *)&m;
-		for (int i = 6; i < 20; i++) printf("%08x ", w[i]);
-		printf("\n");
-	}
 	for (int dir = 0; dir < 2; dir++) {
 		size_t sizes[] = { 16384, 16385, 200000 };
 		for (int k = 0; k < 3; k++) {
