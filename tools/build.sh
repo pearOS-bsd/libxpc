@@ -31,7 +31,7 @@ done
 VER="-compatibility_version 1 -current_version 3102.160.5"
 LIB=$OUT/libxpc.dylib
 if [ -z "$W" ]; then
-	$CC -dynamiclib -arch x86_64 -mmacosx-version-min=14.0 -install_name /usr/lib/system/libxpc.dylib $VER -o $LIB $B/*.o -lobjc \
+	$CC -dynamiclib -arch x86_64 -mmacosx-version-min=14.0 -install_name /usr/lib/system/libxpc.dylib $VER -o $LIB $B/*.o -lobjc -Wl,-ignore_auto_link \
 		-Wl,-exported_symbols_list,$R/tools/libxpc.exports $(for a in $ALIAS; do printf -- '-Wl,%s ' "$a"; done)
 	codesign -f -s - $LIB
 else
