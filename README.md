@@ -16,6 +16,9 @@ main bundle; `_availability_version_check`; `os_transaction_create` (count only:
 Not implemented: `xpc_activity_*`, XPC services (`xpc_main`), sessions, listeners (`xpc_listener_*`), rich errors, `launch_data_*` and the
 rest of `vproc`, serializer and file transfer SPI, peer code-signing requirements, `xpc_connection_copy_invalidation_reason`.
 
+Known difference: libinfo's requests to Apple's opendirectoryd get no answer with our library (`id` shows no names, `dscacheutil` finds no
+user), and `launchctl list` needs `_xpc_pipe_interface_routine`; see `docs/LIBXPC.md` in pearOS-bsd/docs.  A dozen other Apple tools print the same.
+
 ## Build
     sh tools/build.sh OUT                # macOS, public SDK
     sh tools/build.sh OUT HDRS           # FreeBSD: HDRS from pearOS-bsd/dyld tools/sdk/build-dyld.sh (no Apple file)
