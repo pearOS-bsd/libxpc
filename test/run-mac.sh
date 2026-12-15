@@ -25,6 +25,13 @@ if [ $o != 0 ]; then
 	lldb --batch -o "settings set target.env-vars DYLD_LIBRARY_PATH=$T/lib" -o run -k "bt all" -k quit $T/xpc_test 2>&1 | tail -60
 fi
 
+# both libraries in one process: large data each way
+if [ -d "$(dirname $LIB)/obj" ]; then
+	clang -w $D/probe/diag.c $(ls $(dirname $LIB)/obj/*.o | grep -v stubs.o) $(dirname $LIB)/obj/stubs.o -lobjc -o $T/diag 2>&1 | tail -5
+	PEAR_XPC_TRACE=1 $T/diag > $T/diag.out 2>&1; sed 's/^/diag: /' $T/diag.out
+	grep -q BAD $T/diag.out && rc=1
+fi
+
 job() {	# DYLD_LIBRARY_PATH of the server
 	launchctl bootout $dom/org.pearos.xpctest 2>/dev/null; sleep 1
 	cat > $T/j.plist <<P
