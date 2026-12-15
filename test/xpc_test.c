@@ -120,10 +120,6 @@ static void values(void)
 	CHECK(xpc_dictionary_get_data(d, "data", &n) && n == 5);
 	xpc_dictionary_set_value(c, "int64", NULL);
 	printf("count after removing: %zu %zu\n", xpc_dictionary_get_count(d), xpc_dictionary_get_count(c));
-	static int here;
-	xpc_dictionary_set_pointer(two, "p", &here);
-	CHECK(xpc_dictionary_get_pointer(two, "p") == &here);
-	CHECK(xpc_dictionary_get_pointer(two, "a") == NULL);
 	xpc_object_t b = xpc_bool_create(true);
 	CHECK(b == XPC_BOOL_TRUE);
 	CHECK(xpc_retain(d) == d);
@@ -132,6 +128,10 @@ static void values(void)
 	xpc_object_t vals[] = { xpc_int64_create(1), xpc_string_create("x") };
 	xpc_object_t two = xpc_dictionary_create(keys, vals, 2);
 	show("two", two);
+	static int here;
+	xpc_dictionary_set_pointer(two, "p", &here);
+	CHECK(xpc_dictionary_get_pointer(two, "p") == &here);
+	CHECK(xpc_dictionary_get_pointer(two, "a") == NULL);
 	CHECK(xpc_hash(vals[1]) == xpc_hash(xpc_string_create("x")));
 	describe("string", vals[1]);
 	describe("int", vals[0]);

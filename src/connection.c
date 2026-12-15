@@ -5,7 +5,9 @@
 #include "internal.h"
 #include <Block.h>
 #include <errno.h>
-#include <mach/notify.h>
+#ifndef MACH_NOTIFY_DEAD_NAME
+#define MACH_NOTIFY_DEAD_NAME 0110	// <mach/notify.h>, which the open headers lack
+#endif
 
 extern void *_os_object_retain(void *);
 extern void _os_object_release(void *);
