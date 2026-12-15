@@ -16,7 +16,7 @@ if [ -z "$W" ]; then
 else
 	CC=${CC:-/usr/local/llvm21/bin/clang}; NM=${NM:-/usr/local/llvm21/bin/llvm-nm}; LD=${LD64:-/usr/local/llvm21/bin/ld64.lld}
 	C=$W/libcxx-cfg; RES=$($CC --print-resource-dir)/include
-	TGT="--target=x86_64-apple-macosx14.0 -nostdinc -isystem $C/avail -isystem $C -isystem $RES -isystem $W/dyld-sdk/usr/include -include $C/dyld_prelude.h -DDYLD_EXCLAVEKIT_UNAVAILABLE= -DDYLD_DRIVERKIT_UNAVAILABLE="
+	TGT="--target=x86_64-apple-macosx14.0 -ffreestanding -nostdinc -isystem $C/avail -isystem $C -isystem $RES -isystem $W/dyld-sdk/usr/include -include $C/dyld_prelude.h -DDYLD_EXCLAVEKIT_UNAVAILABLE= -DDYLD_DRIVERKIT_UNAVAILABLE="
 fi
 for f in $R/src/*.c; do $CC $TGT $CFL -std=gnu11 -c $f -o $B/$(basename $f .c).o; done
 $CC $TGT $CFL -fobjc-runtime=macosx-14.0 -fno-objc-arc -c $R/src/object.m -o $B/object_m.o
