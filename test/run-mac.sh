@@ -19,11 +19,40 @@ $T/xpc_test > $T/apple 2> $T/apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/xpc_test > $T/ours 2> $T/ours.err; o=$?
 echo "-- Apple's (exit $a)"; cat $T/apple
 loaded $T/ours.err
+# macOS 26 prints a "string cache" in the description of a string; we print what macOS 26 does
+if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then sed -i '' 's/string cache = 0x0, //' $T/ours; fi
 report "one process" $T/apple $T/ours $o
 grep "not implemented" $T/ours.err | sort | uniq -c
 if [ $o != 0 ]; then
 	lldb --batch -o "settings set target.env-vars DYLD_LIBRARY_PATH=$T/lib" -o run -k "bt all" -k quit $T/xpc_test 2>&1 | tail -60
 fi
+
+# Apple's frameworks and tools on top of each library; the tools are copies signed ad hoc, so that DYLD_LIBRARY_PATH applies to them
+clang -w -O1 -fobjc-arc $D/foundation_test.m -framework Foundation -o $T/foundation_test || exit 1
+for p in /usr/bin/defaults /usr/bin/plutil /usr/bin/curl /usr/bin/sips; do cp $p $T/ && codesign -f -s - $T/$(basename $p) 2>/dev/null; done
+printf 'P6 64 64 255\n' > $T/in.ppm; head -c 12288 /dev/zero >> $T/in.ppm
+cat > $T/tools.sh <<EOF
+#!/bin/sh
+[ -z "\$LIBDIR" ] || export DYLD_LIBRARY_PATH=\$LIBDIR
+$T/defaults write org.pearos.xpc-tools k -int 5; $T/defaults read org.pearos.xpc-tools k; $T/defaults delete org.pearos.xpc-tools; echo defaults \$?
+echo '{"a":[1,2]}' | $T/plutil -convert xml1 -o - -
+$T/curl -s file:///etc/shells
+$T/curl -s -o /dev/null -w 'https %{http_code}\n' https://github.com/robots.txt
+$T/sips -s format png $T/in.ppm --out $T/out.png >/dev/null && $T/sips -g pixelWidth -g format $T/out.png | tail -2
+EOF
+chmod +x $T/tools.sh
+for t in foundation_test tools.sh; do
+	$T/$t > $T/$t.apple 2> $T/$t.apple.err; a=$?
+	if [ $t = tools.sh ]; then LIBDIR=$T/lib PEAR_XPC_TRACE=1 DYLD_PRINT_LIBRARIES=1 $T/$t > $T/$t.ours 2> $T/$t.ours.err; o=$?
+	else DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 DYLD_PRINT_LIBRARIES=1 $T/$t > $T/$t.ours 2> $T/$t.ours.err; o=$?; fi
+	grep -q "<.*> .*$(basename $T)/lib/libxpc.dylib" $T/$t.ours.err || { echo "FAIL: $t did not load ours"; rc=1; }
+	echo "-- $t with Apple's (exit $a):"; cat $T/$t.apple
+	report "$t" $T/$t.apple $T/$t.ours $o
+	grep -h "^libxpc:" $T/$t.ours.err | sort | uniq -c
+	if [ $o != 0 ] && [ $t = foundation_test ]; then
+		lldb --batch -o "settings set target.env-vars DYLD_LIBRARY_PATH=$T/lib" -o run -k "bt all" -k quit $T/$t 2>&1 | grep -E 'stop reason|frame #' | head -30
+	fi
+done
 
 # both libraries in one process: large data each way
 if [ -d "$(dirname $LIB)/obj" ]; then
