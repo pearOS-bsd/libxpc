@@ -31,13 +31,13 @@ done
 VER="-compatibility_version 1 -current_version 3102.160.5"
 LIB=$OUT/libxpc.dylib
 if [ -z "$W" ]; then
-	$CC -dynamiclib -arch x86_64 -mmacosx-version-min=14.0 -install_name /usr/local/lib/libxpc.dylib $VER -o $LIB $B/*.o -lobjc \
+	$CC -dynamiclib -arch x86_64 -mmacosx-version-min=14.0 -install_name ${INSTALL_NAME_LINK:-/usr/local/lib/libxpc.dylib} $VER -o $LIB $B/*.o -lobjc \
 		-Wl,-exported_symbols_list,$R/tools/libxpc.exports $(for a in $ALIAS; do printf -- '-Wl,%s ' "$a"; done)
 	# the name is set afterwards: given /usr/lib/system/ to link with, Apple's linker looks for sibling libraries the public SDK lacks
-	install_name_tool -id /usr/lib/system/libxpc.dylib $LIB
+	install_name_tool -id ${INSTALL_NAME:-/usr/lib/system/libxpc.dylib} $LIB
 	codesign -f -s - $LIB
 else
-	$LD -arch x86_64 -platform_version macos 14.0 14.0 -dylib -install_name /usr/lib/system/libxpc.dylib $VER -undefined dynamic_lookup \
+	$LD -arch x86_64 -platform_version macos 14.0 14.0 -dylib -install_name ${INSTALL_NAME:-/usr/lib/system/libxpc.dylib} $VER -undefined dynamic_lookup \
 		-exported_symbols_list $R/tools/libxpc.exports $ALIAS -o $LIB $B/*.o
 fi
 echo "built: $LIB, $($NM -gU $LIB | wc -l | tr -d ' ') exports"

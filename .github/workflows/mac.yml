@@ -21,7 +21,13 @@ jobs:
         run: sh test/run-mac.sh /tmp/out/libxpc.dylib
       # the programs, for the test under darwinator on pearOS
       - if: always()
-        run: clang -w -O1 test/xpc_test.c -framework CoreFoundation -o /tmp/out/xpc_test && clang -w -O1 -fobjc-arc test/foundation_test.m -framework Foundation -o /tmp/out/foundation_test
+        run: |
+          clang -w -O1 test/xpc_test.c -framework CoreFoundation -o /tmp/out/xpc_test
+          clang -w -O1 -fobjc-arc test/foundation_test.m -framework Foundation -o /tmp/out/foundation_test
+          # a private copy: the same program bound to our library under another name (Apple's stays loaded for the rest of the system)
+          INSTALL_NAME=@rpath/libxpc-pear.dylib sh tools/build.sh /tmp/priv >/dev/null
+          cp /tmp/priv/libxpc.dylib /tmp/out/libxpc-pear.dylib
+          clang -w -O1 test/xpc_test.c -framework CoreFoundation -L/tmp/out -lxpc-pear -Wl,-rpath,@executable_path -o /tmp/out/xpc_test_private
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: 'mac-${{ matrix.os }}', path: '/tmp/out/*[!j]' }
