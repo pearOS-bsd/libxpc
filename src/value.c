@@ -185,6 +185,9 @@ void array_put_owned(struct xpc_array_s *a, xpc_object_t v)
 XPC_EXPORT xpc_object_t xpc_array_create(const xpc_object_t *v, size_t n)
 {
 	struct xpc_array_s *a = xpc_alloc(XT(array), sizeof *a);
+	a->cap = (n + 4) * 2;	// as Apple's, whose description shows it
+	a->v = malloc(a->cap * sizeof *a->v);
+	if (!a->v) abort();
 	for (size_t i = 0; v && i < n; i++) array_put_owned(a, xpc_retain(v[i]));
 	return (xpc_object_t)a;
 }

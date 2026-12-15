@@ -47,7 +47,7 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 		add(b, "}");
 	} else if (t == XT(array)) {
 		struct xpc_array_s *a = (void *)o;
-		add(b, " { count = %zu, capacity = %zu, contents =\n", a->n, a->cap ? a->cap : 8);
+		add(b, " { count = %zu, capacity = %zu, contents =\n", a->n, a->cap);
 		for (size_t i = 0; i < a->n; i++) {
 			tabs(b, depth + 1);
 			add(b, "%zu: ", i);
