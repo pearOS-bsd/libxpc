@@ -10,11 +10,11 @@ run() {	# name, command
 	p=$(command -v $name) || return
 	cp $p $T/$name 2>/dev/null && codesign -f -s - $T/$name 2>/dev/null || return
 	( cd $T; "$T/$name" "$@" > $T/a.out 2>&1; echo "exit $?" >> $T/a.out )
-	( cd $T; DYLD_LIBRARY_PATH=$T/lib DYLD_PRINT_LIBRARIES=1 "$T/$name" "$@" > $T/o.raw 2>&1; echo "exit $?" >> $T/o.raw )
+	( cd $T; DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 DYLD_PRINT_LIBRARIES=1 "$T/$name" "$@" > $T/o.raw 2>&1; echo "exit $?" >> $T/o.raw )
 	grep -q "$T/lib/libxpc.dylib" $T/o.raw || echo "   ($name did not load ours)"
-	grep -v '^dyld\[' $T/o.raw > $T/o.out
+	grep -v '^dyld\[' $T/o.raw | grep -v '^libxpc:' > $T/o.out; grep -h '^libxpc:' $T/o.raw | sort | uniq -c > $T/o.trace
 	n=$((n+1))
-	if cmp -s $T/a.out $T/o.out; then echo "same   $name $*"; else bad=$((bad+1)); echo "DIFFER $name $*"; diff $T/a.out $T/o.out | head -6; fi
+	if cmp -s $T/a.out $T/o.out; then echo "same   $name $*"; else bad=$((bad+1)); echo "DIFFER $name $*"; diff $T/a.out $T/o.out | head -6; cat $T/o.trace; fi
 }
 run sw_vers
 run id
