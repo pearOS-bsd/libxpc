@@ -1,11 +1,33 @@
 # libxpc
 
-XPC (`libxpc`): connections, messages, services.  Today XPC for the old path lives in `SDK/src/XPC.m` (unix sockets).
+`/usr/lib/system/libxpc.dylib` of pearOS, written from the public headers and from the behaviour of Apple's library (no code of
+Apple's, which is closed).  It speaks Apple's wire protocol (`docs/WIRE.md`): Apple's clients talk to our servers and ours to Apple's.
 
-**Status: planned** — this repository is empty until the work starts.  It is one piece of a cache of our own for pearOS (see `docs/development/CACHE-LIBRARIES.md` in https://github.com/pearOS-bsd/docs).
+## Status (2026-12-15)
+**Implemented: about 170 of the 800 names** that Apple's library exports (`tools/build.sh` prints the count).  The other names exist, so
+that every program binds, and answer 0; `PEAR_XPC_TRACE=1` names the ones a program calls.
 
-Source: our own; the headers are open at Apple.
+Implemented: values (null, bool, int64, uint64, double, date, data, string, uuid, fd, shmem, mach send, array, dictionary), copy,
+equality, hash, description; wire format; connections (named, anonymous, endpoint, listener, replies, barrier, cancel, errors, peer
+identity); `xpc_pipe_*`; `bootstrap_look_up` / `check_in`, `vproc_swap_string` / `integer`; property lists (XML, binary); entitlements;
+main bundle; `_availability_version_check`; `os_transaction_create` (count only: launchd is not told).
 
-## Upstream sources (starting point)
-`upstream/` holds unmodified source of other open projects (see [PROVENANCE.md](PROVENANCE.md): origin, commit, licence), taken so that this repository starts from working code instead of from nothing.  Our own work goes beside it, not inside it.
-The survey of the projects these come from: https://github.com/pearOS-bsd/docs/blob/main/development/EXISTING-PROJECTS.md
+Not implemented: `xpc_activity_*`, XPC services (`xpc_main`), sessions, listeners (`xpc_listener_*`), rich errors, `launch_data_*` and the
+rest of `vproc`, serializer and file transfer SPI, peer code-signing requirements, `xpc_connection_copy_invalidation_reason`.
+
+## Build
+    sh tools/build.sh OUT                # macOS, public SDK
+    sh tools/build.sh OUT HDRS           # FreeBSD: HDRS from pearOS-bsd/dyld tools/sdk/build-dyld.sh (no Apple file)
+
+## Test
+    sh test/run-mac.sh OUT/libxpc.dylib  # on macOS
+
+The same programs run with Apple's library and with ours in its place (`DYLD_LIBRARY_PATH`; nothing on the system changes) and must print
+the same: values, pipes, bootstrap errors, connections; the four pairs of client and server over a launchd job; Foundation
+(`NSUserDefaults`, `CFPreferences`, `NSXPCConnection`) and Apple's `defaults`, `plutil`, `curl`, `sips`.
+
+Source: our own (BSD-2-Clause).  Candidates looked at and not used: `upstream/PureDarwin-XPC` serialises with libnv, so it cannot talk to
+Apple's; `pearOS-bsd/SDK` `src/XPC.m` is an `NSXPCConnection` over unix sockets.
+
+## Upstream sources
+`upstream/` holds unmodified source of other open projects (see [PROVENANCE.md](PROVENANCE.md)).
