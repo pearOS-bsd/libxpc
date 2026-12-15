@@ -96,6 +96,7 @@ void xpc_dictionary_set_int64(xpc_object_t d, const char *key, int64_t v);
 void xpc_dictionary_set_uuid(xpc_object_t d, const char *key, const unsigned char u[16]);
 void xpc_dictionary_set_mach_send(xpc_object_t d, const char *key, mach_port_t p);
 bool xpc_send_reply(xpc_object_t reply);		// true when reply carried the right of a received message
+xpc_object_t xpc_copy(xpc_object_t o);
 void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v);	// takes the reference
 void array_put_owned(struct xpc_array_s *a, xpc_object_t v);
 
