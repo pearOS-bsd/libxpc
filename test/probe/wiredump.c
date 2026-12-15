@@ -121,7 +121,7 @@ static void relay(mach_port_t real) {
 	req.h.msgh_remote_port = real; req.h.msgh_local_port = mine; req.h.msgh_voucher_port = 0;
 	kern_return_t kr = mach_msg(&req.h, MACH_SEND_MSG, req.h.msgh_size, 0, 0, 0, 0);
 	if (kr) { printf("relay send 0x%x\n", kr); return; }
-	int proxy = strstr((char *)req.b + 24, "opendirectoryd.libinfo") != NULL;
+	int proxy = memmem(req.b, req.h.msgh_size, "opendirectoryd.libinfo", 22) != NULL;
 	if (!recv_dump(mine, "launchd's answer", 3000)) return;
 	if (proxy && (msg.h.msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
 		mach_msg_port_descriptor_t *d = (void *)(msg.b + sizeof msg.h + 4);
