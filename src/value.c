@@ -336,6 +336,21 @@ XPC_EXPORT mach_port_t xpc_array_copy_mach_send(xpc_object_t a, size_t i) { retu
 XPC_EXPORT void xpc_dictionary_set_connection(xpc_object_t d, const char *k, xpc_connection_t c) { set_owned(d, k, xpc_endpoint_create(c)); }
 XPC_EXPORT void xpc_array_set_connection(xpc_object_t a, size_t i, xpc_connection_t c) { array_set_owned(a, i, xpc_endpoint_create(c)); }
 
+// a pointer of this process (it cannot be sent)
+XPC_EXPORT void xpc_dictionary_set_pointer(xpc_object_t d, const char *k, void *p)
+{
+	struct xpc_num_s *o = num(XT(pointer));
+	o->v.u = (uintptr_t)p;
+	set_owned(d, k, (xpc_object_t)o);
+}
+XPC_EXPORT void *xpc_dictionary_get_pointer(xpc_object_t d, const char *k)
+{
+	xpc_object_t v = xpc_dictionary_get_value(d, k);
+	return IS(v, pointer) ? (void *)(uintptr_t)((struct xpc_num_s *)v)->v.u : NULL;
+}
+// the Objective-C class of a type, which NSXPC asks for: the type pointer is the class
+XPC_EXPORT const void *xpc_get_class4NSXPC(xpc_type_t t) { return t; }
+
 /* ---- copy, equality, hash ---- */
 XPC_EXPORT xpc_object_t xpc_copy(xpc_object_t o)
 {

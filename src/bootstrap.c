@@ -207,10 +207,9 @@ XPC_EXPORT const char *bootstrap_strerror(kern_return_t r)
 
 /* ---- vproc: the old names for questions to launchd; NULL is success, as in <vproc.h> ---- */
 #define ROUTINE_SWAP_STRING 0x12d
-XPC_EXPORT void *vproc_swap_string(void *vproc, int key, const char *in, char **out)
+// asks for a property: {outgsk: key}; the answer has it as "out"
+static xpc_object_t swap_get(int key)
 {
-	(void)vproc;
-	if (in || !out) return (void *)vproc_swap_string;	// setting is not supported
 	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
 	xpc_dictionary_set_uint64(d, "handle", 0);
 	xpc_dictionary_set_uint64(d, "outgsk", (uint64_t)key);
@@ -220,8 +219,26 @@ XPC_EXPORT void *vproc_swap_string(void *vproc, int key, const char *in, char **
 	xpc_dictionary_set_mach_send(d, "domain-port", bootstrap_port);
 	int err = routine(bootstrap_port, 0x40000000 | ROUTINE_SWAP_STRING, d, &reply);
 	xpc_release(d);
-	const char *v = err ? NULL : xpc_dictionary_get_string(reply, "out");
+	return err ? NULL : reply;
+}
+XPC_EXPORT void *vproc_swap_string(void *vproc, int key, const char *in, char **out)
+{
+	(void)vproc;
+	if (in || !out) return (void *)vproc_swap_string;	// setting is not supported
+	xpc_object_t reply = swap_get(key);
+	const char *v = reply ? xpc_dictionary_get_string(reply, "out") : NULL;
 	if (v) *out = strdup(v);
+	void *r = v ? NULL : (void *)vproc_swap_string;
+	if (reply) xpc_release(reply);
+	return r;
+}
+XPC_EXPORT void *vproc_swap_integer(void *vproc, int key, const int64_t *in, int64_t *out)
+{
+	(void)vproc;
+	if (in || !out) return (void *)vproc_swap_string;
+	xpc_object_t reply = swap_get(key);
+	xpc_object_t v = reply ? xpc_dictionary_get_value(reply, "out") : NULL;
+	if (v) *out = xpc_dictionary_get_int64(reply, "out");
 	void *r = v ? NULL : (void *)vproc_swap_string;
 	if (reply) xpc_release(reply);
 	return r;

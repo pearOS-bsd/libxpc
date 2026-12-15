@@ -1,4 +1,6 @@
 name: libxpc.dylib on macOS
+# 1. built on macOS with the public SDK, and on FreeBSD with the open headers of pearOS-bsd/dyld (no Apple file)
+# 2. put in place of Apple's libxpc (DYLD_LIBRARY_PATH) for test programs, Apple's frameworks and Apple's own tools
 on:
   push:
     paths: ['src/**', 'tools/**', 'test/**', '.github/workflows/mac.yml']
@@ -17,3 +19,36 @@ jobs:
       - run: sh tools/build.sh /tmp/out
       - name: Ours in place of Apple's
         run: sh test/run-mac.sh /tmp/out/libxpc.dylib
+  freebsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: libxpc }
+      - uses: actions/checkout@v4
+        with: { repository: pearOS-bsd/dyld, path: dyld }
+      - name: Build on FreeBSD
+        uses: cross-platform-actions/action@v1.7.0
+        with:
+          operating_system: freebsd
+          version: '14.5'
+          memory: 6G
+          shell: sh
+          run: |
+            set -e
+            sudo pkg install -y git python3 perl5 llvm21 >/dev/null
+            sh dyld/tools/sdk/build-dyld.sh /tmp/oss > dyld.log 2>&1 || { tail -40 dyld.log; exit 1; }
+            sh libxpc/tools/build.sh /tmp/out /tmp/oss
+            mkdir -p dist; cp /tmp/out/libxpc.dylib dist/
+      - uses: actions/upload-artifact@v4
+        with: { name: libxpc, path: dist/libxpc.dylib }
+  freebsd-on-mac:
+    needs: freebsd
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: libxpc, path: dist }
+      - name: The FreeBSD build in place of Apple's
+        run: sh test/run-mac.sh dist/libxpc.dylib

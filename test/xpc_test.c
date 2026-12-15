@@ -18,6 +18,8 @@
 #include <unistd.h>
 
 typedef void *xpc_pipe_t;
+extern void xpc_dictionary_set_pointer(xpc_object_t, const char *, void *);
+extern void *xpc_dictionary_get_pointer(xpc_object_t, const char *);
 extern xpc_pipe_t xpc_pipe_create_from_port(mach_port_t, uint64_t);
 extern int xpc_pipe_routine(xpc_pipe_t, xpc_object_t, xpc_object_t *);
 extern int xpc_pipe_receive(mach_port_t, xpc_object_t *, uint64_t);
@@ -118,6 +120,10 @@ static void values(void)
 	CHECK(xpc_dictionary_get_data(d, "data", &n) && n == 5);
 	xpc_dictionary_set_value(c, "int64", NULL);
 	printf("count after removing: %zu %zu\n", xpc_dictionary_get_count(d), xpc_dictionary_get_count(c));
+	static int here;
+	xpc_dictionary_set_pointer(two, "p", &here);
+	CHECK(xpc_dictionary_get_pointer(two, "p") == &here);
+	CHECK(xpc_dictionary_get_pointer(two, "a") == NULL);
 	xpc_object_t b = xpc_bool_create(true);
 	CHECK(b == XPC_BOOL_TRUE);
 	CHECK(xpc_retain(d) == d);
@@ -362,7 +368,8 @@ static void plists(void)
 	x = xpc_create_from_plist(CFDataGetBytePtr(bin), CFDataGetLength(bin));
 	if (x) show("binary plist", x); else puts("binary plist: NULL");
 	CHECK(xpc_create_from_plist("garbage", 7) == NULL);
-	CHECK(xpc_get_type(xpc_copy_entitlements_for_self()) == XPC_TYPE_DICTIONARY);
+	xpc_object_t ent = xpc_copy_entitlements_for_self();
+	printf("entitlements of an ad hoc program: %s\n", ent ? xpc_type_get_name(xpc_get_type(ent)) : "NULL");
 	uint32_t old[1][2] = { { 1, 0x000a0000 } }, future[1][2] = { { 1, 0x00630000 } };
 	printf("available: %d %d\n", _availability_version_check(1, old), _availability_version_check(1, future));
 }
