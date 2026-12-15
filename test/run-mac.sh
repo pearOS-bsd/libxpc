@@ -72,7 +72,7 @@ job() {	# DYLD_LIBRARY_PATH of the server
 <key>StandardOutPath</key><string>$T/server.log</string><key>StandardErrorPath</key><string>$T/server.err</string></dict></plist>
 P
 	rm -f $T/server.log $T/server.err
-	launchctl bootstrap $dom $T/j.plist
+	launchctl bootstrap $dom $T/j.plist || { dom=user/$(id -u); launchctl bootstrap $dom $T/j.plist; }
 }
 ourenv="<key>DYLD_LIBRARY_PATH</key><string>$T/lib</string>"
 for pair in apple:apple apple:ours ours:apple ours:ours; do
