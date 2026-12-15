@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <spawn.h>
+#include <pwd.h>
 extern char **environ;
 
 typedef void *xpc_pipe_t;
@@ -24,7 +25,7 @@ extern int xpc_pipe_simpleroutine(xpc_pipe_t, xpc_object_t);
 extern xpc_object_t xpc_mach_send_create(mach_port_t);
 
 static union { mach_msg_header_t h; uint8_t b[256 * 1024]; } msg;
-static mach_port_t pset;
+static mach_port_t pset, odport, odproxy;
 
 static void hexdump(const uint8_t *p, size_t n) {
 	for (size_t i = 0; i < n; i += 16) {
@@ -120,7 +121,17 @@ static void relay(mach_port_t real) {
 	req.h.msgh_remote_port = real; req.h.msgh_local_port = mine; req.h.msgh_voucher_port = 0;
 	kern_return_t kr = mach_msg(&req.h, MACH_SEND_MSG, req.h.msgh_size, 0, 0, 0, 0);
 	if (kr) { printf("relay send 0x%x\n", kr); return; }
+	int proxy = strstr((char *)req.b + 24, "opendirectoryd.libinfo") != NULL;
 	if (!recv_dump(mine, "launchd's answer", 3000)) return;
+	if (proxy && (msg.h.msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
+		mach_msg_port_descriptor_t *d = (void *)(msg.b + sizeof msg.h + 4);
+		odport = d->name;
+		odproxy = newport();
+		d->name = odproxy;
+		d->disposition = MACH_MSG_TYPE_COPY_SEND;
+		printf("== proxying opendirectoryd.libinfo: real %x proxy %x\n", odport, odproxy);
+		mach_port_move_member(mach_task_self(), odproxy, pset);
+	}
 	complex = msg.h.msgh_bits & MACH_MSGH_BITS_COMPLEX;
 	msg.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0) | complex;
 	msg.h.msgh_remote_port = client; msg.h.msgh_local_port = 0; msg.h.msgh_voucher_port = 0;
@@ -168,6 +179,8 @@ int main(int argc, char **argv) {
 		printf("child: look_up unknown %u %s\n", kr, bootstrap_strerror(kr));
 		kr = bootstrap_check_in(bootstrap_port, "org.pearos.nope", &sp);
 		printf("child: check_in unknown %u %s\n", kr, bootstrap_strerror(kr));
+		struct passwd *pw = getpwuid(getuid());
+		printf("child: getpwuid %s\n", pw ? pw->pw_name : "(null)");
 		xpc_connection_t c = xpc_connection_create_mach_service("org.pearos.nope2", NULL, 0);
 		xpc_connection_set_event_handler(c, ^(xpc_object_t o) { printf("child event %s\n", xpc_copy_description(o)); });
 		xpc_connection_resume(c);
@@ -182,8 +195,13 @@ int main(int argc, char **argv) {
 		posix_spawn(&pid, argv[0], NULL, NULL, av, environ);
 		task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, real);
 		printf("child pid 0x%x\n", pid);
-		for (int i = 0; i < 30 && recv_dump(fake, "to launchd", 3000); i++)
-			if (msg.h.msgh_remote_port) relay(real);
+		mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET, &pset);
+		mach_port_move_member(mach_task_self(), fake, pset);
+		for (int i = 0; i < 40 && recv_dump(pset, "to launchd or the proxy", 4000); i++) {
+			if (!msg.h.msgh_remote_port) continue;
+			// what arrived on the proxy of opendirectoryd goes to the real one; the rest to launchd
+			relay(odproxy && msg.h.msgh_local_port == odproxy ? odport : real);
+		}
 		return 0;
 	}
 	if (argc > 2 && !strcmp(argv[1], "server")) {
