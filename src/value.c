@@ -426,8 +426,8 @@ XPC_EXPORT size_t xpc_hash(xpc_object_t o)
 
 /* ---- errors ---- */
 XPC_EXPORT const char *const _xpc_error_key_description = "XPCErrorDescription";
-#define ERRSTR(who, s) \
-	static struct xpc_string_s who##_s = { ISA(string), .s = (char *)s, .len = sizeof s - 1 }; \
+#define ERRSTR(who, text) \
+	static struct xpc_string_s who##_s = { ISA(string), .s = (char *)text, .len = sizeof text - 1 }; \
 	static struct xpc_entry who##_e[1] = { { (char *)"XPCErrorDescription", (xpc_object_t)&who##_s } }; \
 	XPC_EXPORT struct xpc_dict_s _xpc_error_##who = { ISA(error), .e = who##_e, .n = 1, .cap = 1 };
 ERRSTR(connection_invalid, "Connection invalid")
