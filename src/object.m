@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// The classes of the XPC objects.  As on the Mac they are Objective-C classes below OS_object of libdispatch, so that xpc_retain, -retain,
+// objc_retain and ARC are the same thing.  A type pointer (XPC_TYPE_*) is the class object itself (_xpc_type_X is an alias of the class).
+#include "internal.h"
+#include <objc/message.h>
+#include <objc/runtime.h>
+
+__attribute__((objc_root_class))
+@interface OS_object {
+@public
+	Class isa;
+	int ref_cnt;
+	int xref_cnt;
+}
+- (void)_dispose;
+@end
+
+@interface OS_xpc_object : OS_object
+@end
+
+extern void *_os_object_alloc_realized(const void *cls, size_t size);
+
+void *xpc_alloc(xpc_type_t cls, size_t size)
+{
+	struct xpc_obj *o = _os_object_alloc_realized(cls, size);
+	if (!o) abort();
+	return o;
+}
+
+static id description_string(void *o)
+{
+	char *d = xpc_copy_description((xpc_object_t)o);
+	Class s = objc_getClass("NSString");
+	id r = nil;
+	if (s) r = ((id (*)(Class, SEL, const char *))objc_msgSend)(s, sel_registerName("stringWithUTF8String:"), d);
+	free(d);
+	return r;
+}
+
+@implementation OS_xpc_object
+- (void)_dispose { xpc_dispose_contents((xpc_object_t)self); [super _dispose]; }
+- (id)description { return description_string((void *)self); }
+- (id)debugDescription { return description_string((void *)self); }
+@end
+
+#define XPC_CLASS(n, id) @interface OS_xpc_##n : OS_xpc_object @end @implementation OS_xpc_##n @end
+XPC_CLASSES(XPC_CLASS)

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// libxpc of pearOS: written from the public headers and from the observed behaviour of Apple's library (docs/WIRE.md).
+// The public <xpc/*.h> headers are not used here: inside the library an object is a plain C structure.
+#ifndef PEAR_XPC_INTERNAL_H
+#define PEAR_XPC_INTERNAL_H
+#include <Block.h>
+#include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <mach/message.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#define XPC_EXPORT __attribute__((visibility("default")))
+
+typedef struct xpc_obj *xpc_object_t;
+typedef const void *xpc_type_t;
+typedef struct xpc_obj *xpc_connection_t;
+typedef struct xpc_obj *xpc_endpoint_t;
+typedef struct xpc_obj *xpc_pipe_t;
+
+// The order is Apple's: the wire id of a type is (index << 12) (libxpc: __xpc_type_from_id).
+#define XPC_CLASSES(X) \
+	X(null, 0x1000) X(bool, 0x2000) X(int64, 0x3000) X(uint64, 0x4000) X(double, 0x5000) X(pointer, 0x6000) X(date, 0x7000) \
+	X(data, 0x8000) X(string, 0x9000) X(uuid, 0xa000) X(fd, 0xb000) X(shmem, 0xc000) X(mach_send, 0xd000) X(array, 0xe000) \
+	X(dictionary, 0xf000) X(error, 0x10000) X(connection, 0x11000) X(endpoint, 0x12000) X(serializer, 0x13000) X(pipe, 0x14000) \
+	X(mach_recv, 0x15000) X(bundle, 0x16000) X(service, 0x17000) X(service_instance, 0x18000) X(activity, 0x19000) X(file_transfer, 0x1a000) \
+	X(transaction, 0)
+
+struct objc_class;
+#define DECLCLS(n, id) extern struct objc_class OBJC_CLASS_$_OS_xpc_##n;
+XPC_CLASSES(DECLCLS)
+#undef DECLCLS
+#define XT(n) ((xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
+
+// layout of an os_object (libdispatch): isa, internal and external reference counts
+#define XPC_HEADER const void *isa; int ref_cnt; int xref_cnt
+#define XPC_GLOBAL_REFCNT 0x7fffffff
+
+struct xpc_obj { XPC_HEADER; };
+struct xpc_bool_s { XPC_HEADER; bool v; };
+struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; };	// int64, uint64, double, date, pointer
+struct xpc_data_s { XPC_HEADER; void *p; size_t len; };
+struct xpc_string_s { XPC_HEADER; char *s; size_t len; };
+struct xpc_uuid_s { XPC_HEADER; unsigned char u[16]; };
+struct xpc_port_s { XPC_HEADER; mach_port_t port; };					// fd (a fileport), mach_send, mach_recv, endpoint
+struct xpc_shmem_s { XPC_HEADER; mach_port_t port; uint64_t size; void *region; };
+struct xpc_array_s { XPC_HEADER; xpc_object_t *v; size_t n, cap; };
+struct xpc_entry { char *key; xpc_object_t val; };
+struct xpc_dict_s {
+	XPC_HEADER;
+	struct xpc_entry *e; size_t n, cap;
+	// context of a received message
+	mach_port_t reply_port;		// send-once right of the sender, MACH_PORT_NULL when none or already used
+	mach_msg_id_t reply_id;
+	xpc_connection_t conn;		// retained
+	audit_token_t token; bool has_token;
+};
+
+// object.m
+void *xpc_alloc(xpc_type_t cls, size_t size);
+void xpc_dispose_contents(xpc_object_t o);
+extern struct xpc_bool_s _xpc_bool_true, _xpc_bool_false;
+
+// values
+xpc_object_t xpc_retain(xpc_object_t o);
+void xpc_release(xpc_object_t o);
+xpc_type_t xpc_get_type(xpc_object_t o);
+const char *xpc_type_get_name(xpc_type_t t);
+xpc_object_t xpc_null_create(void);
+xpc_object_t xpc_bool_create(bool v);
+xpc_object_t xpc_int64_create(int64_t v);
+xpc_object_t xpc_uint64_create(uint64_t v);
+xpc_object_t xpc_double_create(double v);
+xpc_object_t xpc_date_create(int64_t v);
+xpc_object_t xpc_data_create(const void *p, size_t n);
+xpc_object_t xpc_string_create(const char *s);
+xpc_object_t xpc_uuid_create(const unsigned char u[16]);
+xpc_object_t xpc_array_create(const xpc_object_t *v, size_t n);
+xpc_object_t xpc_dictionary_create(const char *const *keys, const xpc_object_t *values, size_t n);
+void xpc_dictionary_set_value(xpc_object_t d, const char *key, xpc_object_t v);
+xpc_object_t xpc_dictionary_get_value(xpc_object_t d, const char *key);
+void xpc_dictionary_set_string(xpc_object_t d, const char *key, const char *v);
+const char *xpc_dictionary_get_string(xpc_object_t d, const char *key);
+void xpc_dictionary_set_uint64(xpc_object_t d, const char *key, uint64_t v);
+uint64_t xpc_dictionary_get_uint64(xpc_object_t d, const char *key);
+int64_t xpc_dictionary_get_int64(xpc_object_t d, const char *key);
+void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+void xpc_dictionary_set_int64(xpc_object_t d, const char *key, int64_t v);
+void xpc_dictionary_set_uuid(xpc_object_t d, const char *key, const unsigned char u[16]);
+void xpc_dictionary_set_mach_send(xpc_object_t d, const char *key, mach_port_t p);
+bool xpc_send_reply(xpc_object_t reply);		// true when reply carried the right of a received message
+void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v);	// takes the reference
+void array_put_owned(struct xpc_array_s *a, xpc_object_t v);
+
+// errors (global dictionaries)
+extern struct xpc_dict_s _xpc_error_connection_invalid, _xpc_error_connection_interrupted, _xpc_error_termination_imminent;
+extern const char *const _xpc_error_key_description;
+
+// serial.c
+#define XPC_WIRE_MAGIC 0x40585043u	// "CPX@"
+#define XPC_WIRE_VERSION 5u
+#define XPC_MSGID 0x10000000
+#define XPC_REPLY_MSGID 0x20000000
+#define XPC_HANDSHAKE_MSGID 0x77303074	// 'w00t'
+int xpc_send(mach_port_t dest, mach_msg_type_name_t dest_disp, mach_port_t reply, mach_msg_type_name_t reply_disp, mach_msg_id_t id, xpc_object_t msg, mach_msg_option_t opts, mach_msg_timeout_t timeout);
+// receives one message; returns a mach_msg_return_t. *msg is NULL for messages without an XPC payload (the caller looks at *id).
+struct xpc_received { mach_msg_id_t id; xpc_object_t msg; mach_port_t reply; audit_token_t token; mach_port_t ports[2]; int nports; };
+kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeout_t timeout, struct xpc_received *out);
+
+// connection.c
+void xpc_connection_cancel(xpc_connection_t c);
+void xpc_connection_dispose(xpc_connection_t c);
+xpc_object_t xpc_endpoint_create(xpc_connection_t c);
+
+// bootstrap.c
+int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid);
+int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags);
+
+// description.c
+char *xpc_copy_description(xpc_object_t o);
+#endif

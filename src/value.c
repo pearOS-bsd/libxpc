@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Values: scalars, data, strings, uuid, ports, shared memory, arrays and dictionaries, with copy, equality and hash.
+#include "internal.h"
+#include <Block.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <mach/mach_time.h>
+#include <sys/mman.h>
+#include <sys/time.h>
+
+extern int fileport_makeport(int, mach_port_t *);
+extern int fileport_makefd(mach_port_t);
+extern void *_os_object_retain(void *);
+extern void _os_object_release(void *);
+
+#define ISA(n) .isa = &OBJC_CLASS_$_OS_xpc_##n, .ref_cnt = XPC_GLOBAL_REFCNT, .xref_cnt = XPC_GLOBAL_REFCNT
+XPC_EXPORT struct xpc_bool_s _xpc_bool_true = { ISA(bool), .v = true };
+XPC_EXPORT struct xpc_bool_s _xpc_bool_false = { ISA(bool), .v = false };
+static struct xpc_obj null_object = { ISA(null) };
+
+XPC_EXPORT xpc_object_t xpc_retain(xpc_object_t o) { if (!o) abort(); return _os_object_retain(o); }
+XPC_EXPORT void xpc_release(xpc_object_t o) { if (!o) abort(); _os_object_release(o); }
+XPC_EXPORT xpc_type_t xpc_get_type(xpc_object_t o) { return o->isa; }
+
+// the name in xpc_type_get_name is the one of the C type, with blanks for mach rights as Apple prints them
+static const struct { xpc_type_t t; const char *name; uint32_t wire; } types[] = {
+#define T(n, id) { XT(n), #n, id },
+	XPC_CLASSES(T)
+#undef T
+};
+XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
+{
+	if (t == XT(mach_send)) return "mach send right";
+	if (t == XT(mach_recv)) return "mach recv right";
+	for (size_t i = 0; i < sizeof types / sizeof *types; i++)
+		if (types[i].t == t) return types[i].name;
+	return "(unknown)";
+}
+
+#define IS(o, n) ((o) && (o)->isa == XT(n))
+
+static void *num(xpc_type_t t)
+{
+	return xpc_alloc(t, sizeof(struct xpc_num_s));
+}
+XPC_EXPORT xpc_object_t xpc_null_create(void) { return &null_object; }
+XPC_EXPORT xpc_object_t xpc_bool_create(bool v) { return (xpc_object_t)(v ? &_xpc_bool_true : &_xpc_bool_false); }
+XPC_EXPORT bool xpc_bool_get_value(xpc_object_t o) { return IS(o, bool) && ((struct xpc_bool_s *)o)->v; }
+#define SCALAR(name, cls, ctype, field) \
+	XPC_EXPORT xpc_object_t xpc_##name##_create(ctype v) { struct xpc_num_s *o = num(XT(cls)); o->v.field = v; return (xpc_object_t)o; } \
+	XPC_EXPORT ctype xpc_##name##_get_value(xpc_object_t o) { return IS(o, cls) ? ((struct xpc_num_s *)o)->v.field : 0; }
+SCALAR(int64, int64, int64_t, i)
+SCALAR(uint64, uint64, uint64_t, u)
+SCALAR(double, double, double, d)
+SCALAR(date, date, int64_t, i)
+XPC_EXPORT xpc_object_t xpc_date_create_from_current(void)
+{
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	return xpc_date_create((int64_t)tv.tv_sec * 1000000000 + tv.tv_usec * 1000);
+}
+
+XPC_EXPORT xpc_object_t xpc_data_create(const void *p, size_t n)
+{
+	struct xpc_data_s *o = xpc_alloc(XT(data), sizeof *o);
+	o->len = n;
+	o->p = malloc(n ? n : 1);
+	if (!o->p) abort();
+	if (n && p) memcpy(o->p, p, n);
+	return (xpc_object_t)o;
+}
+XPC_EXPORT xpc_object_t xpc_data_create_with_dispatch_data(dispatch_data_t dd)
+{
+	const void *p = NULL;
+	size_t n = 0;
+	dispatch_data_t m = dispatch_data_create_map(dd, &p, &n);
+	xpc_object_t o = xpc_data_create(p, n);
+	dispatch_release(m);
+	return o;
+}
+XPC_EXPORT const void *xpc_data_get_bytes_ptr(xpc_object_t o) { return IS(o, data) && ((struct xpc_data_s *)o)->len ? ((struct xpc_data_s *)o)->p : NULL; }
+XPC_EXPORT size_t xpc_data_get_length(xpc_object_t o) { return IS(o, data) ? ((struct xpc_data_s *)o)->len : 0; }
+XPC_EXPORT size_t xpc_data_get_bytes(xpc_object_t o, void *buf, size_t off, size_t length)
+{
+	size_t n = xpc_data_get_length(o);
+	if (off >= n) return 0;
+	if (length > n - off) length = n - off;
+	memcpy(buf, (char *)((struct xpc_data_s *)o)->p + off, length);
+	return length;
+}
+
+XPC_EXPORT xpc_object_t xpc_string_create(const char *s)
+{
+	struct xpc_string_s *o = xpc_alloc(XT(string), sizeof *o);
+	o->s = strdup(s);
+	if (!o->s) abort();
+	o->len = strlen(s);
+	return (xpc_object_t)o;
+}
+XPC_EXPORT xpc_object_t xpc_string_create_with_format_and_arguments(const char *fmt, va_list ap)
+{
+	char *s = NULL;
+	if (vasprintf(&s, fmt, ap) < 0) abort();
+	xpc_object_t o = xpc_string_create(s);
+	free(s);
+	return o;
+}
+XPC_EXPORT xpc_object_t xpc_string_create_with_format(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	xpc_object_t o = xpc_string_create_with_format_and_arguments(fmt, ap);
+	va_end(ap);
+	return o;
+}
+XPC_EXPORT const char *xpc_string_get_string_ptr(xpc_object_t o) { return IS(o, string) ? ((struct xpc_string_s *)o)->s : NULL; }
+XPC_EXPORT size_t xpc_string_get_length(xpc_object_t o) { return IS(o, string) ? ((struct xpc_string_s *)o)->len : 0; }
+
+XPC_EXPORT xpc_object_t xpc_uuid_create(const unsigned char u[16])
+{
+	struct xpc_uuid_s *o = xpc_alloc(XT(uuid), sizeof *o);
+	memcpy(o->u, u, 16);
+	return (xpc_object_t)o;
+}
+XPC_EXPORT const uint8_t *xpc_uuid_get_bytes(xpc_object_t o) { return IS(o, uuid) ? ((struct xpc_uuid_s *)o)->u : NULL; }
+
+static xpc_object_t port_object(xpc_type_t t, mach_port_t p)	// takes the right
+{
+	struct xpc_port_s *o = xpc_alloc(t, sizeof *o);
+	o->port = p;
+	return (xpc_object_t)o;
+}
+XPC_EXPORT xpc_object_t xpc_fd_create(int fd)
+{
+	mach_port_t p = MACH_PORT_NULL;
+	if (fileport_makeport(fd, &p)) return NULL;
+	return port_object(XT(fd), p);
+}
+XPC_EXPORT int xpc_fd_dup(xpc_object_t o) { return IS(o, fd) ? fileport_makefd(((struct xpc_port_s *)o)->port) : -1; }
+XPC_EXPORT xpc_object_t xpc_mach_send_create(mach_port_t p)
+{
+	if (MACH_PORT_VALID(p) && mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1)) p = MACH_PORT_DEAD;
+	return port_object(XT(mach_send), p);
+}
+static mach_port_t copy_send(mach_port_t p)
+{
+	if (MACH_PORT_VALID(p) && mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1)) return MACH_PORT_NULL;
+	return p;
+}
+XPC_EXPORT mach_port_t xpc_mach_send_copy_right(xpc_object_t o) { return IS(o, mach_send) ? copy_send(((struct xpc_port_s *)o)->port) : MACH_PORT_NULL; }
+XPC_EXPORT mach_port_t xpc_mach_send_get_right(xpc_object_t o) { return IS(o, mach_send) ? ((struct xpc_port_s *)o)->port : MACH_PORT_NULL; }
+
+XPC_EXPORT xpc_object_t xpc_shmem_create(void *region, size_t length)
+{
+	memory_object_size_t size = length;
+	mach_port_t entry = MACH_PORT_NULL;
+	if (mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)(uintptr_t)region, VM_PROT_READ | VM_PROT_WRITE | MAP_MEM_VM_SHARE, &entry, MACH_PORT_NULL))
+		return NULL;
+	struct xpc_shmem_s *o = xpc_alloc(XT(shmem), sizeof *o);
+	o->port = entry;
+	o->size = size;
+	return (xpc_object_t)o;
+}
+XPC_EXPORT size_t xpc_shmem_map(xpc_object_t o, void **region)
+{
+	if (!IS(o, shmem)) return 0;
+	struct xpc_shmem_s *s = (struct xpc_shmem_s *)o;
+	vm_address_t a = 0;
+	if (vm_map(mach_task_self(), &a, s->size, 0, VM_FLAGS_ANYWHERE, s->port, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE))
+		return 0;
+	*region = (void *)a;
+	return s->size;
+}
+
+/* ---- arrays ---- */
+void array_put_owned(struct xpc_array_s *a, xpc_object_t v)
+{
+	if (a->n == a->cap) {
+		a->cap = a->cap ? a->cap * 2 : 8;
+		a->v = realloc(a->v, a->cap * sizeof *a->v);
+		if (!a->v) abort();
+	}
+	a->v[a->n++] = v;
+}
+XPC_EXPORT xpc_object_t xpc_array_create(const xpc_object_t *v, size_t n)
+{
+	struct xpc_array_s *a = xpc_alloc(XT(array), sizeof *a);
+	for (size_t i = 0; v && i < n; i++) array_put_owned(a, xpc_retain(v[i]));
+	return (xpc_object_t)a;
+}
+XPC_EXPORT xpc_object_t xpc_array_create_empty(void) { return xpc_array_create(NULL, 0); }
+#define XPC_ARRAY_APPEND ((size_t)-1)
+static struct xpc_array_s *array(xpc_object_t o) { return IS(o, array) ? (struct xpc_array_s *)o : NULL; }
+static void array_set_owned(xpc_object_t o, size_t i, xpc_object_t v)
+{
+	struct xpc_array_s *a = array(o);
+	if (!a || (i != XPC_ARRAY_APPEND && i >= a->n)) abort();
+	if (i == XPC_ARRAY_APPEND) { array_put_owned(a, v); return; }
+	xpc_release(a->v[i]);
+	a->v[i] = v;
+}
+XPC_EXPORT void xpc_array_set_value(xpc_object_t a, size_t i, xpc_object_t v) { array_set_owned(a, i, xpc_retain(v)); }
+XPC_EXPORT void xpc_array_append_value(xpc_object_t a, xpc_object_t v) { array_set_owned(a, XPC_ARRAY_APPEND, xpc_retain(v)); }
+XPC_EXPORT size_t xpc_array_get_count(xpc_object_t o) { return array(o) ? array(o)->n : 0; }
+XPC_EXPORT xpc_object_t xpc_array_get_value(xpc_object_t o, size_t i) { return array(o) && i < array(o)->n ? array(o)->v[i] : NULL; }
+XPC_EXPORT bool xpc_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t))
+{
+	struct xpc_array_s *a = array(o);
+	for (size_t i = 0; a && i < a->n; i++)
+		if (!f(i, a->v[i])) return false;
+	return true;
+}
+
+/* ---- dictionaries (entries keep the order of insertion) ---- */
+static struct xpc_dict_s *dict(xpc_object_t o) { return o && (o->isa == XT(dictionary) || o->isa == XT(error)) ? (struct xpc_dict_s *)o : NULL; }
+static struct xpc_entry *find(struct xpc_dict_s *d, const char *key)
+{
+	for (size_t i = 0; d && i < d->n; i++)
+		if (!strcmp(d->e[i].key, key)) return &d->e[i];
+	return NULL;
+}
+void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v)
+{
+	struct xpc_entry *e = find(d, key);
+	if (e) {
+		xpc_release(e->val);
+		e->val = v;
+		return;
+	}
+	if (d->n == d->cap) {
+		d->cap = d->cap ? d->cap * 2 : 8;
+		d->e = realloc(d->e, d->cap * sizeof *d->e);
+		if (!d->e) abort();
+	}
+	d->e[d->n].key = strdup(key);
+	d->e[d->n++].val = v;
+}
+XPC_EXPORT xpc_object_t xpc_dictionary_create(const char *const *keys, const xpc_object_t *values, size_t n)
+{
+	struct xpc_dict_s *d = xpc_alloc(XT(dictionary), sizeof *d);
+	for (size_t i = 0; keys && i < n; i++)
+		if (values[i]) dict_put_owned(d, keys[i], xpc_retain(values[i]));
+	return (xpc_object_t)d;
+}
+XPC_EXPORT xpc_object_t xpc_dictionary_create_empty(void) { return xpc_dictionary_create(NULL, NULL, 0); }
+// a NULL value removes the key
+XPC_EXPORT void xpc_dictionary_set_value(xpc_object_t o, const char *key, xpc_object_t v)
+{
+	struct xpc_dict_s *d = dict(o);
+	if (!d || !key) return;
+	if (v) { dict_put_owned(d, key, xpc_retain(v)); return; }
+	struct xpc_entry *e = find(d, key);
+	if (!e) return;
+	free(e->key);
+	xpc_release(e->val);
+	memmove(e, e + 1, (d->n - (size_t)(e - d->e) - 1) * sizeof *e);
+	d->n--;
+}
+XPC_EXPORT xpc_object_t xpc_dictionary_get_value(xpc_object_t o, const char *key)
+{
+	struct xpc_entry *e = find(dict(o), key);
+	return e ? e->val : NULL;
+}
+XPC_EXPORT size_t xpc_dictionary_get_count(xpc_object_t o) { return dict(o) ? dict(o)->n : 0; }
+XPC_EXPORT bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t))
+{
+	struct xpc_dict_s *d = dict(o);
+	for (size_t i = 0; d && i < d->n; i++)
+		if (!f(d->e[i].key, d->e[i].val)) return false;
+	return true;
+}
+static void set_owned(xpc_object_t o, const char *key, xpc_object_t v)
+{
+	if (dict(o) && key && v) dict_put_owned(dict(o), key, v);
+	else if (v) xpc_release(v);
+}
+
+/* ---- typed accessors of both containers ---- */
+#define ACCESSORS(name, ctype, create, get) \
+	XPC_EXPORT void xpc_dictionary_set_##name(xpc_object_t d, const char *k, ctype v) { set_owned(d, k, create(v)); } \
+	XPC_EXPORT ctype xpc_dictionary_get_##name(xpc_object_t d, const char *k) { return get(xpc_dictionary_get_value(d, k)); } \
+	XPC_EXPORT void xpc_array_set_##name(xpc_object_t a, size_t i, ctype v) { array_set_owned(a, i, create(v)); } \
+	XPC_EXPORT ctype xpc_array_get_##name(xpc_object_t a, size_t i) { return get(xpc_array_get_value(a, i)); }
+ACCESSORS(bool, bool, xpc_bool_create, xpc_bool_get_value)
+ACCESSORS(int64, int64_t, xpc_int64_create, xpc_int64_get_value)
+ACCESSORS(uint64, uint64_t, xpc_uint64_create, xpc_uint64_get_value)
+ACCESSORS(double, double, xpc_double_create, xpc_double_get_value)
+ACCESSORS(date, int64_t, xpc_date_create, xpc_date_get_value)
+ACCESSORS(string, const char *, xpc_string_create, xpc_string_get_string_ptr)
+
+XPC_EXPORT void xpc_dictionary_set_uuid(xpc_object_t d, const char *k, const unsigned char u[16]) { set_owned(d, k, xpc_uuid_create(u)); }
+XPC_EXPORT const uint8_t *xpc_dictionary_get_uuid(xpc_object_t d, const char *k) { return xpc_uuid_get_bytes(xpc_dictionary_get_value(d, k)); }
+XPC_EXPORT void xpc_array_set_uuid(xpc_object_t a, size_t i, const unsigned char u[16]) { array_set_owned(a, i, xpc_uuid_create(u)); }
+XPC_EXPORT const uint8_t *xpc_array_get_uuid(xpc_object_t a, size_t i) { return xpc_uuid_get_bytes(xpc_array_get_value(a, i)); }
+XPC_EXPORT void xpc_dictionary_set_data(xpc_object_t d, const char *k, const void *p, size_t n) { set_owned(d, k, xpc_data_create(p, n)); }
+XPC_EXPORT void xpc_array_set_data(xpc_object_t a, size_t i, const void *p, size_t n) { array_set_owned(a, i, xpc_data_create(p, n)); }
+static const void *data_of(xpc_object_t o, size_t *n)
+{
+	if (n) *n = xpc_data_get_length(o);
+	return xpc_data_get_bytes_ptr(o);
+}
+XPC_EXPORT const void *xpc_dictionary_get_data(xpc_object_t d, const char *k, size_t *n) { return data_of(xpc_dictionary_get_value(d, k), n); }
+XPC_EXPORT const void *xpc_array_get_data(xpc_object_t a, size_t i, size_t *n) { return data_of(xpc_array_get_value(a, i), n); }
+XPC_EXPORT xpc_object_t xpc_dictionary_get_dictionary(xpc_object_t d, const char *k)
+{
+	xpc_object_t v = xpc_dictionary_get_value(d, k);
+	return IS(v, dictionary) ? v : NULL;
+}
+XPC_EXPORT xpc_object_t xpc_dictionary_get_array(xpc_object_t d, const char *k)
+{
+	xpc_object_t v = xpc_dictionary_get_value(d, k);
+	return IS(v, array) ? v : NULL;
+}
+XPC_EXPORT xpc_object_t xpc_array_get_dictionary(xpc_object_t a, size_t i)
+{
+	xpc_object_t v = xpc_array_get_value(a, i);
+	return IS(v, dictionary) ? v : NULL;
+}
+XPC_EXPORT xpc_object_t xpc_array_get_array(xpc_object_t a, size_t i)
+{
+	xpc_object_t v = xpc_array_get_value(a, i);
+	return IS(v, array) ? v : NULL;
+}
+XPC_EXPORT void xpc_dictionary_set_fd(xpc_object_t d, const char *k, int fd) { set_owned(d, k, xpc_fd_create(fd)); }
+XPC_EXPORT int xpc_dictionary_dup_fd(xpc_object_t d, const char *k) { return xpc_fd_dup(xpc_dictionary_get_value(d, k)); }
+XPC_EXPORT void xpc_array_set_fd(xpc_object_t a, size_t i, int fd) { array_set_owned(a, i, xpc_fd_create(fd)); }
+XPC_EXPORT int xpc_array_dup_fd(xpc_object_t a, size_t i) { return xpc_fd_dup(xpc_array_get_value(a, i)); }
+XPC_EXPORT void xpc_dictionary_set_mach_send(xpc_object_t d, const char *k, mach_port_t p) { set_owned(d, k, xpc_mach_send_create(p)); }
+XPC_EXPORT mach_port_t xpc_dictionary_copy_mach_send(xpc_object_t d, const char *k) { return xpc_mach_send_copy_right(xpc_dictionary_get_value(d, k)); }
+XPC_EXPORT void xpc_array_set_mach_send(xpc_object_t a, size_t i, mach_port_t p) { array_set_owned(a, i, xpc_mach_send_create(p)); }
+XPC_EXPORT mach_port_t xpc_array_copy_mach_send(xpc_object_t a, size_t i) { return xpc_mach_send_copy_right(xpc_array_get_value(a, i)); }
+// a connection goes into a container as an endpoint of it (observed on the wire)
+XPC_EXPORT void xpc_dictionary_set_connection(xpc_object_t d, const char *k, xpc_connection_t c) { set_owned(d, k, xpc_endpoint_create(c)); }
+XPC_EXPORT void xpc_array_set_connection(xpc_object_t a, size_t i, xpc_connection_t c) { array_set_owned(a, i, xpc_endpoint_create(c)); }
+
+/* ---- copy, equality, hash ---- */
+XPC_EXPORT xpc_object_t xpc_copy(xpc_object_t o)
+{
+	if (IS(o, null) || IS(o, bool)) return o;
+	if (IS(o, int64) || IS(o, uint64) || IS(o, double) || IS(o, date) || IS(o, pointer)) {
+		struct xpc_num_s *c = num(o->isa);
+		c->v = ((struct xpc_num_s *)o)->v;
+		return (xpc_object_t)c;
+	}
+	if (IS(o, data)) return xpc_data_create(((struct xpc_data_s *)o)->p, ((struct xpc_data_s *)o)->len);
+	if (IS(o, string)) return xpc_string_create(((struct xpc_string_s *)o)->s);
+	if (IS(o, uuid)) return xpc_uuid_create(((struct xpc_uuid_s *)o)->u);
+	if (IS(o, array)) {
+		struct xpc_array_s *a = array(o);
+		xpc_object_t c = xpc_array_create(NULL, 0);
+		for (size_t i = 0; i < a->n; i++) {
+			xpc_object_t v = xpc_copy(a->v[i]);
+			if (!v) { xpc_release(c); return NULL; }
+			array_put_owned((struct xpc_array_s *)c, v);
+		}
+		return c;
+	}
+	if (dict(o)) {
+		struct xpc_dict_s *d = dict(o);
+		xpc_object_t c = xpc_dictionary_create(NULL, NULL, 0);
+		for (size_t i = 0; i < d->n; i++) {
+			xpc_object_t v = xpc_copy(d->e[i].val);
+			if (!v) { xpc_release(c); return NULL; }
+			dict_put_owned((struct xpc_dict_s *)c, d->e[i].key, v);
+		}
+		return c;
+	}
+	// ports, connections: the object itself
+	return xpc_retain(o);
+}
+XPC_EXPORT bool xpc_equal(xpc_object_t a, xpc_object_t b)
+{
+	if (a == b) return true;
+	if (!a || !b || a->isa != b->isa) return false;
+	if (IS(a, int64) || IS(a, uint64) || IS(a, double) || IS(a, date)) return ((struct xpc_num_s *)a)->v.u == ((struct xpc_num_s *)b)->v.u;
+	if (IS(a, data)) {
+		struct xpc_data_s *x = (void *)a, *y = (void *)b;
+		return x->len == y->len && !memcmp(x->p, y->p, x->len);
+	}
+	if (IS(a, string)) return !strcmp(((struct xpc_string_s *)a)->s, ((struct xpc_string_s *)b)->s);
+	if (IS(a, uuid)) return !memcmp(((struct xpc_uuid_s *)a)->u, ((struct xpc_uuid_s *)b)->u, 16);
+	if (IS(a, mach_send)) return ((struct xpc_port_s *)a)->port == ((struct xpc_port_s *)b)->port;
+	if (IS(a, array)) {
+		struct xpc_array_s *x = (void *)a, *y = (void *)b;
+		if (x->n != y->n) return false;
+		for (size_t i = 0; i < x->n; i++)
+			if (!xpc_equal(x->v[i], y->v[i])) return false;
+		return true;
+	}
+	if (dict(a)) {
+		struct xpc_dict_s *x = dict(a), *y = dict(b);
+		if (x->n != y->n) return false;
+		for (size_t i = 0; i < x->n; i++) {
+			struct xpc_entry *e = find(y, x->e[i].key);
+			if (!e || !xpc_equal(x->e[i].val, e->val)) return false;
+		}
+		return true;
+	}
+	return false;
+}
+static size_t hash_bytes(const void *p, size_t n)	// djb2; 5381 for nothing, as Apple's
+{
+	size_t h = 5381;
+	for (size_t i = 0; i < n; i++) h = h * 33 + ((const unsigned char *)p)[i];
+	return h;
+}
+XPC_EXPORT size_t xpc_hash(xpc_object_t o)
+{
+	if (IS(o, int64) || IS(o, uint64) || IS(o, double) || IS(o, date)) return hash_bytes(&((struct xpc_num_s *)o)->v, 8);
+	if (IS(o, data)) return hash_bytes(((struct xpc_data_s *)o)->p, ((struct xpc_data_s *)o)->len);
+	if (IS(o, string)) return hash_bytes(((struct xpc_string_s *)o)->s, ((struct xpc_string_s *)o)->len);
+	if (IS(o, uuid)) return hash_bytes(((struct xpc_uuid_s *)o)->u, 16);
+	if (IS(o, array)) {
+		size_t h = 0;
+		for (size_t i = 0; i < array(o)->n; i++) h = h * 33 + xpc_hash(array(o)->v[i]);
+		return h;
+	}
+	if (dict(o)) {
+		size_t h = 0;	// independent of the order, as equality is
+		for (size_t i = 0; i < dict(o)->n; i++) h ^= hash_bytes(dict(o)->e[i].key, strlen(dict(o)->e[i].key)) * 31 + xpc_hash(dict(o)->e[i].val);
+		return h;
+	}
+	if (IS(o, mach_send)) return ((struct xpc_port_s *)o)->port;
+	return (size_t)o;
+}
+
+/* ---- errors ---- */
+XPC_EXPORT const char *const _xpc_error_key_description = "XPCErrorDescription";
+#define ERRSTR(n, s) \
+	static struct xpc_string_s n##_s = { ISA(string), .s = (char *)s, .len = sizeof s - 1 }; \
+	static struct xpc_entry n##_e[1] = { { (char *)"XPCErrorDescription", (xpc_object_t)&n##_s } }; \
+	XPC_EXPORT struct xpc_dict_s _xpc_error_##n = { ISA(error), .e = n##_e, .n = 1, .cap = 1 };
+ERRSTR(connection_invalid, "Connection invalid")
+ERRSTR(connection_interrupted, "Connection interrupted")
+ERRSTR(termination_imminent, "Termination imminent")
+ERRSTR(peer_code_signing_requirement, "Peer Forbidden")
+
+/* ---- the end of an object ---- */
+void xpc_dispose_contents(xpc_object_t o)
+{
+	if (IS(o, data)) free(((struct xpc_data_s *)o)->p);
+	else if (IS(o, string)) free(((struct xpc_string_s *)o)->s);
+	else if (IS(o, fd) || IS(o, mach_send) || IS(o, endpoint)) {
+		mach_port_t p = ((struct xpc_port_s *)o)->port;
+		if (MACH_PORT_VALID(p)) mach_port_deallocate(mach_task_self(), p);
+	} else if (IS(o, shmem)) {
+		mach_port_deallocate(mach_task_self(), ((struct xpc_shmem_s *)o)->port);
+	} else if (IS(o, mach_recv)) {
+		mach_port_t p = ((struct xpc_port_s *)o)->port;
+		if (MACH_PORT_VALID(p)) mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_RECEIVE, -1);
+	} else if (IS(o, array)) {
+		struct xpc_array_s *a = (void *)o;
+		for (size_t i = 0; i < a->n; i++) xpc_release(a->v[i]);
+		free(a->v);
+	} else if (o->isa == XT(dictionary)) {
+		struct xpc_dict_s *d = (void *)o;
+		for (size_t i = 0; i < d->n; i++) {
+			free(d->e[i].key);
+			xpc_release(d->e[i].val);
+		}
+		free(d->e);
+		// a reply that was never made: destroying the send-once right tells the sender
+		if (MACH_PORT_VALID(d->reply_port)) mach_port_deallocate(mach_task_self(), d->reply_port);
+		if (d->conn) xpc_release(d->conn);
+	} else if (IS(o, connection)) {
+		xpc_connection_dispose(o);
+	}
+}

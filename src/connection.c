@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Connections.  The protocol (observed, docs/WIRE.md): a client makes two ports and sends 'w00t' to the service port with the receive right of the
+// first (the server receives the client's messages on it) and a send right of the second (where the client receives).  A message that wants an
+// answer carries a send-once right; the answer goes there with id 0x20000000.  The death of the peer is seen as a dead name of our send right.
+#include "internal.h"
+#include <Block.h>
+#include <errno.h>
+#include <mach/notify.h>
+
+extern void *_os_object_retain(void *);
+extern void _os_object_release(void *);
+
+enum { CLIENT_NAMED, CLIENT_ENDPOINT, LISTENER_NAMED, LISTENER_ANON, PEER };
+#define LISTENER_FLAG 1
+typedef void (^xpc_handler_t)(xpc_object_t);
+
+struct pending {
+	struct pending *next;
+	mach_port_t port;
+	dispatch_source_t source;
+	xpc_handler_t handler;
+};
+struct conn {
+	XPC_HEADER;
+	pthread_mutex_t lock;
+	int kind;
+	uint64_t flags;
+	char *name;
+	dispatch_queue_t q;		// events, one at a time
+	dispatch_queue_t sendq;		// keeps the order of what is sent; suspended until the first resume
+	xpc_handler_t handler;
+	mach_port_t send;		// client and peer: send right to the other side's receive port
+	mach_port_t recv;		// our receive port
+	mach_port_t service;		// client: send right of the listener's port
+	dispatch_source_t source;
+	bool activated, cancelled, invalid_told;
+	void *context;
+	void (*finalizer)(void *);
+	audit_token_t token;
+	uid_t target_uid;
+	struct pending *pending;
+};
+#define C(x) ((struct conn *)(x))
+#define OBJ(x) ((xpc_object_t)(x))
+
+static void destroy_receive(mach_port_t p) { if (MACH_PORT_VALID(p)) mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_RECEIVE, -1); }
+static void drop_send(mach_port_t p) { if (MACH_PORT_VALID(p) || p == MACH_PORT_DEAD) mach_port_deallocate(mach_task_self(), p); }
+static mach_port_t new_receive(void)
+{
+	mach_port_t p = MACH_PORT_NULL;
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p)) return MACH_PORT_NULL;
+	mach_port_limits_t l = { .mpl_qlimit = MACH_PORT_QLIMIT_LARGE };
+	mach_port_set_attributes(mach_task_self(), p, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&l, MACH_PORT_LIMITS_INFO_COUNT);
+	return p;
+}
+
+static struct conn *conn_new(int kind, const char *name, dispatch_queue_t target)
+{
+	struct conn *c = xpc_alloc(XT(connection), sizeof *c);
+	pthread_mutex_init(&c->lock, NULL);
+	c->kind = kind;
+	c->name = name ? strdup(name) : NULL;
+	c->q = dispatch_queue_create("com.apple.xpc.connection", NULL);
+	c->sendq = dispatch_queue_create("com.apple.xpc.connection.send", NULL);
+	dispatch_suspend(c->sendq);
+	if (target) dispatch_set_target_queue(c->q, target);
+	return c;
+}
+
+// runs the event handler on the connection's queue
+static void deliver(struct conn *c, xpc_object_t event)	// takes a reference of event
+{
+	_os_object_retain(c);
+	dispatch_async(c->q, ^{
+		if (c->handler) c->handler(event);
+		xpc_release(event);
+		_os_object_release(c);
+	});
+}
+
+static void fail_pending(struct conn *c, xpc_object_t error);
+
+// called with the lock held
+static void drop_ports(struct conn *c)
+{
+	if (c->source) {
+		dispatch_source_t s = c->source;
+		c->source = NULL;
+		dispatch_source_cancel(s);	// its cancel handler destroys the receive right
+		dispatch_release(s);
+	} else {
+		destroy_receive(c->recv);
+	}
+	c->recv = MACH_PORT_NULL;
+	drop_send(c->send);
+	c->send = MACH_PORT_NULL;
+}
+
+static void invalidate(struct conn *c)
+{
+	pthread_mutex_lock(&c->lock);
+	bool tell = !c->invalid_told;
+	c->invalid_told = c->cancelled = true;
+	drop_ports(c);
+	drop_send(c->service);
+	c->service = MACH_PORT_NULL;
+	pthread_mutex_unlock(&c->lock);
+	fail_pending(c, OBJ(&_xpc_error_connection_invalid));
+	if (tell) deliver(c, OBJ(&_xpc_error_connection_invalid));
+}
+
+// the other side went away
+static void peer_died(struct conn *c)
+{
+	if (c->kind != CLIENT_NAMED) { invalidate(c); return; }
+	pthread_mutex_lock(&c->lock);
+	drop_ports(c);
+	drop_send(c->service);
+	c->service = MACH_PORT_NULL;	// the next message looks the name up again
+	pthread_mutex_unlock(&c->lock);
+	fail_pending(c, OBJ(&_xpc_error_connection_interrupted));
+	deliver(c, OBJ(&_xpc_error_connection_interrupted));
+}
+
+static void watch_death(struct conn *c)
+{
+	mach_port_t previous = MACH_PORT_NULL;
+	kern_return_t kr = mach_port_request_notification(mach_task_self(), c->send, MACH_NOTIFY_DEAD_NAME, 1, c->recv, MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous);
+	if (!kr) drop_send(previous);
+}
+
+static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_t send);
+
+static void on_receive(struct conn *c, mach_port_t port)
+{
+	for (;;) {
+		struct xpc_received r;
+		pthread_mutex_lock(&c->lock);
+		bool live = !c->cancelled && c->recv == port;
+		pthread_mutex_unlock(&c->lock);
+		if (!live || xpc_recv(port, MACH_RCV_TIMEOUT, 0, &r)) return;
+		bool listener = c->kind == LISTENER_NAMED || c->kind == LISTENER_ANON;
+		if (r.id == XPC_HANDSHAKE_MSGID && r.nports == 2) {
+			if (listener) {
+				struct conn *p = peer_new(c, r.ports[0], r.ports[1]);
+				// the listener's handler gets the new connection; it must resume it
+				if (c->handler) c->handler(OBJ(p));
+				xpc_release(OBJ(p));
+			} else {
+				destroy_receive(r.ports[0]);
+				drop_send(r.ports[1]);
+			}
+		} else if (r.id == MACH_NOTIFY_DEAD_NAME && !r.msg) {
+			// the notification gives one more reference of the dead name
+			pthread_mutex_lock(&c->lock);
+			mach_port_t dead = c->send;
+			pthread_mutex_unlock(&c->lock);
+			mach_port_type_t type = 0;
+			if (MACH_PORT_VALID(dead) && !mach_port_type(mach_task_self(), dead, &type) && (type & MACH_PORT_TYPE_DEAD_NAME)) {
+				mach_port_deallocate(mach_task_self(), dead);
+				peer_died(c);
+				return;
+			}
+		} else if (r.msg) {
+			if (!listener && r.msg->isa == XT(dictionary)) {
+				struct xpc_dict_s *d = (void *)r.msg;
+				d->reply_port = r.reply;
+				d->reply_id = r.id;
+				d->conn = (xpc_connection_t)_os_object_retain(c);
+				d->token = r.token;
+				d->has_token = true;
+				c->token = r.token;
+				if (c->handler) c->handler(r.msg);
+				xpc_release(r.msg);
+			} else {
+				drop_send(r.reply);
+				xpc_release(r.msg);
+			}
+		}
+	}
+}
+
+// with the lock held: the receive source of c->recv
+static void listen_locked(struct conn *c)
+{
+	mach_port_t port = c->recv;
+	dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, c->q);
+	_os_object_retain(c);
+	dispatch_source_set_event_handler(s, ^{ on_receive(c, port); });
+	dispatch_source_set_cancel_handler(s, ^{
+		destroy_receive(port);
+		_os_object_release(c);
+	});
+	c->source = s;
+	dispatch_activate(s);
+}
+
+static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_t send)
+{
+	struct conn *p = conn_new(PEER, listener->name, NULL);
+	p->recv = recv;
+	p->send = send;
+	mach_port_limits_t l = { .mpl_qlimit = MACH_PORT_QLIMIT_LARGE };
+	mach_port_set_attributes(mach_task_self(), recv, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&l, MACH_PORT_LIMITS_INFO_COUNT);
+	return p;
+}
+
+// with the lock held: a client gets its two ports and greets the listener
+static bool connect_locked(struct conn *c)
+{
+	if (c->send) return true;
+	if (c->kind != CLIENT_NAMED && c->kind != CLIENT_ENDPOINT) return false;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (!c->service) {
+			if (c->kind != CLIENT_NAMED || xpc_launchd_lookup(c->name, &c->service, c->flags, c->target_uid)) return false;
+		}
+		mach_port_t server = new_receive(), client = new_receive();
+		if (!server || !client || mach_port_insert_right(mach_task_self(), server, server, MACH_MSG_TYPE_MAKE_SEND)) return false;
+		struct {
+			mach_msg_header_t h;
+			mach_msg_body_t b;
+			mach_msg_port_descriptor_t d[2];
+		} m = { 0 };
+		m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
+		m.h.msgh_size = sizeof m;
+		m.h.msgh_remote_port = c->service;
+		m.h.msgh_id = XPC_HANDSHAKE_MSGID;
+		m.b.msgh_descriptor_count = 2;
+		m.d[0] = (mach_msg_port_descriptor_t){ .name = server, .disposition = MACH_MSG_TYPE_MOVE_RECEIVE, .type = MACH_MSG_PORT_DESCRIPTOR };
+		m.d[1] = (mach_msg_port_descriptor_t){ .name = client, .disposition = MACH_MSG_TYPE_MAKE_SEND, .type = MACH_MSG_PORT_DESCRIPTOR };
+		kern_return_t kr = mach_msg(&m.h, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+		if (!kr) {
+			c->send = server;
+			c->recv = client;
+			watch_death(c);
+			listen_locked(c);
+			return true;
+		}
+		// not delivered: both rights of the first port and the second port are still ours
+		drop_send(server);
+		destroy_receive(server);
+		destroy_receive(client);
+		drop_send(c->service);
+		c->service = MACH_PORT_NULL;
+		if (c->kind != CLIENT_NAMED) return false;
+	}
+	return false;
+}
+
+/* ---- creation ---- */
+XPC_EXPORT xpc_connection_t xpc_connection_create(const char *name, dispatch_queue_t target)
+{
+	struct conn *c = conn_new(name ? CLIENT_NAMED : LISTENER_ANON, name, target);
+	if (!name) {
+		c->recv = new_receive();
+		if (!c->recv || mach_port_insert_right(mach_task_self(), c->recv, c->recv, MACH_MSG_TYPE_MAKE_SEND)) abort();
+		c->service = c->recv;
+	}
+	return OBJ(c);
+}
+XPC_EXPORT xpc_connection_t xpc_connection_create_mach_service(const char *name, dispatch_queue_t target, uint64_t flags)
+{
+	struct conn *c = conn_new(flags & LISTENER_FLAG ? LISTENER_NAMED : CLIENT_NAMED, name, target);
+	c->flags = flags;
+	return OBJ(c);
+}
+XPC_EXPORT xpc_connection_t xpc_connection_create_from_endpoint(xpc_endpoint_t e)
+{
+	if (!e || e->isa != XT(endpoint)) abort();
+	struct conn *c = conn_new(CLIENT_ENDPOINT, NULL, NULL);
+	mach_port_t p = ((struct xpc_port_s *)e)->port;
+	if (MACH_PORT_VALID(p) && !mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1)) c->service = p;
+	return OBJ(c);
+}
+XPC_EXPORT xpc_object_t xpc_endpoint_create(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	mach_port_t p = MACH_PORT_NULL;
+	pthread_mutex_lock(&c->lock);
+	if (c->kind == LISTENER_ANON || (c->kind == LISTENER_NAMED && c->recv)) {
+		if (!mach_port_insert_right(mach_task_self(), c->recv, c->recv, MACH_MSG_TYPE_MAKE_SEND)) p = c->recv;
+	} else if (c->kind == CLIENT_NAMED || c->kind == CLIENT_ENDPOINT) {
+		if (!c->service && c->kind == CLIENT_NAMED) xpc_launchd_lookup(c->name, &c->service, c->flags, c->target_uid);
+		if (c->service && !mach_port_mod_refs(mach_task_self(), c->service, MACH_PORT_RIGHT_SEND, 1)) p = c->service;
+	}
+	pthread_mutex_unlock(&c->lock);
+	if (!p) return NULL;
+	struct xpc_port_s *e = xpc_alloc(XT(endpoint), sizeof *e);
+	e->port = p;
+	return OBJ(e);
+}
+
+/* ---- state ---- */
+XPC_EXPORT void xpc_connection_set_event_handler(xpc_connection_t x, xpc_handler_t h)
+{
+	struct conn *c = C(x);
+	xpc_handler_t old = c->handler;
+	c->handler = h ? Block_copy(h) : NULL;
+	if (old) Block_release(old);
+}
+XPC_EXPORT void xpc_connection_set_target_queue(xpc_connection_t x, dispatch_queue_t target)
+{
+	dispatch_set_target_queue(C(x)->q, target ? target : dispatch_get_global_queue(0, 0));
+}
+XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	pthread_mutex_lock(&c->lock);
+	if (c->activated) { pthread_mutex_unlock(&c->lock); return; }
+	c->activated = true;
+	bool failed = false;
+	if (!c->cancelled) {
+		if (c->kind == LISTENER_NAMED) {
+			if (xpc_launchd_checkin(c->name, &c->recv, c->flags)) failed = true;
+			else listen_locked(c);
+		} else if (c->kind == LISTENER_ANON) {
+			listen_locked(c);
+		} else if (c->kind == PEER) {
+			watch_death(c);
+			listen_locked(c);
+		}
+	}
+	pthread_mutex_unlock(&c->lock);
+	if (failed) invalidate(c);
+	dispatch_resume(c->sendq);
+}
+XPC_EXPORT void xpc_connection_resume(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	if (!c->activated) xpc_connection_activate(x);
+	else dispatch_resume(c->q);
+}
+XPC_EXPORT void xpc_connection_suspend(xpc_connection_t x) { dispatch_suspend(C(x)->q); }
+XPC_EXPORT void xpc_connection_cancel(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	invalidate(c);
+}
+void xpc_connection_dispose(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	// no source holds the object any more
+	drop_send(c->send);
+	drop_send(c->service != c->recv ? c->service : MACH_PORT_NULL);
+	destroy_receive(c->recv);
+	if (c->handler) Block_release(c->handler);
+	if (!c->activated) dispatch_resume(c->sendq);
+	dispatch_release(c->sendq);
+	dispatch_release(c->q);
+	if (c->finalizer && c->context) c->finalizer(c->context);
+	free(c->name);
+	pthread_mutex_destroy(&c->lock);
+}
+
+/* ---- sending ---- */
+// the send-once right that a reply dictionary carries, taken out of it
+static mach_port_t take_reply(xpc_object_t m)
+{
+	if (!m || m->isa != XT(dictionary)) return MACH_PORT_NULL;
+	struct xpc_dict_s *d = (void *)m;
+	if (d->reply_id) return MACH_PORT_NULL;	// a received message: its right is for create_reply
+	mach_port_t p = d->reply_port;
+	d->reply_port = MACH_PORT_NULL;
+	return p;
+}
+bool xpc_send_reply(xpc_object_t reply)
+{
+	mach_port_t p = take_reply(reply);
+	if (!p) return false;
+	if (xpc_send(p, MACH_MSG_TYPE_MOVE_SEND_ONCE, 0, 0, XPC_REPLY_MSGID, reply, 0, 0)) drop_send(p);
+	return true;
+}
+
+XPC_EXPORT void xpc_connection_send_message(xpc_connection_t x, xpc_object_t m)
+{
+	struct conn *c = C(x);
+	if (!m || m->isa != XT(dictionary)) abort();
+	if (xpc_send_reply(m)) return;
+	xpc_object_t copy = xpc_copy(m);
+	_os_object_retain(c);
+	dispatch_async(c->sendq, ^{
+		for (int attempt = 0; attempt < 2; attempt++) {
+			pthread_mutex_lock(&c->lock);
+			bool ok = !c->cancelled && connect_locked(c);
+			mach_port_t dest = ok ? c->send : MACH_PORT_NULL;
+			if (ok) mach_port_mod_refs(mach_task_self(), dest, MACH_PORT_RIGHT_SEND, 1);
+			bool dead = !c->cancelled && !ok && c->kind != LISTENER_NAMED && c->kind != LISTENER_ANON;
+			pthread_mutex_unlock(&c->lock);
+			if (!ok) { if (dead) invalidate(c); break; }
+			kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, copy, 0, 0);
+			drop_send(dest);
+			if (kr != MACH_SEND_INVALID_DEST) break;
+			peer_died(c);
+		}
+		xpc_release(copy);
+		_os_object_release(c);
+	});
+}
+
+// sends m asking for an answer; returns the receive right where it will come, or MACH_PORT_NULL
+static mach_port_t send_with_reply_port(struct conn *c, xpc_object_t m)
+{
+	pthread_mutex_lock(&c->lock);
+	bool ok = !c->cancelled && connect_locked(c);
+	mach_port_t dest = ok ? c->send : MACH_PORT_NULL;
+	if (ok) mach_port_mod_refs(mach_task_self(), dest, MACH_PORT_RIGHT_SEND, 1);
+	bool dead = !c->cancelled && !ok;
+	pthread_mutex_unlock(&c->lock);
+	if (!ok) { if (dead) invalidate(c); return MACH_PORT_NULL; }
+	mach_port_t reply = new_receive();
+	kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, reply, MACH_MSG_TYPE_MAKE_SEND_ONCE, XPC_MSGID, m, 0, 0);
+	drop_send(dest);
+	if (kr) {
+		destroy_receive(reply);
+		if (kr == MACH_SEND_INVALID_DEST) peer_died(c);
+		return MACH_PORT_NULL;
+	}
+	return reply;
+}
+static xpc_object_t answer_of(struct conn *c, struct xpc_received *r)
+{
+	if (!r->msg) return OBJ(&_xpc_error_connection_interrupted);	// the send-once right was destroyed
+	drop_send(r->reply);
+	c->token = r->token;
+	if (r->msg->isa == XT(dictionary)) {
+		struct xpc_dict_s *d = (void *)r->msg;
+		d->token = r->token;
+		d->has_token = true;
+		d->conn = (xpc_connection_t)_os_object_retain(c);
+	}
+	return r->msg;
+}
+
+// takes a pending entry off the list; only one caller gets true
+static bool unlink_pending(struct conn *c, struct pending *p)
+{
+	bool found = false;
+	pthread_mutex_lock(&c->lock);
+	for (struct pending **pp = &c->pending; *pp; pp = &(*pp)->next)
+		if (*pp == p) { *pp = p->next; found = true; break; }
+	pthread_mutex_unlock(&c->lock);
+	return found;
+}
+static void fail_pending(struct conn *c, xpc_object_t error)
+{
+	for (;;) {
+		pthread_mutex_lock(&c->lock);
+		struct pending *p = c->pending;
+		if (p) c->pending = p->next;
+		pthread_mutex_unlock(&c->lock);
+		if (!p) return;
+		dispatch_source_t s = p->source;
+		dispatch_async(c->q, ^{ p->handler(error); });
+		dispatch_source_cancel(s);
+	}
+}
+
+XPC_EXPORT void xpc_connection_send_message_with_reply(xpc_connection_t x, xpc_object_t m, dispatch_queue_t replyq, xpc_handler_t h)
+{
+	struct conn *c = C(x);
+	if (!m || m->isa != XT(dictionary)) abort();
+	xpc_object_t copy = xpc_copy(m);
+	xpc_handler_t handler = Block_copy(h);
+	dispatch_queue_t rq = replyq ? replyq : c->q;
+	dispatch_retain(rq);
+	_os_object_retain(c);
+	dispatch_async(c->sendq, ^{
+		mach_port_t port = send_with_reply_port(c, copy);
+		xpc_release(copy);
+		if (!port) {
+			dispatch_async(rq, ^{
+				handler(OBJ(&_xpc_error_connection_invalid));
+				Block_release(handler);
+				dispatch_release(rq);
+				_os_object_release(c);
+			});
+			return;
+		}
+		struct pending *p = calloc(1, sizeof *p);
+		p->port = port;
+		p->handler = handler;
+		p->source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, rq);
+		dispatch_source_set_event_handler(p->source, ^{
+			struct xpc_received r;
+			if (xpc_recv(port, MACH_RCV_TIMEOUT, 0, &r)) return;
+			if (unlink_pending(c, p)) {
+				xpc_object_t a = answer_of(c, &r);
+				p->handler(a);
+				xpc_release(a);
+				dispatch_source_cancel(p->source);
+			} else if (r.msg) {
+				xpc_release(r.msg);
+			}
+		});
+		dispatch_source_set_cancel_handler(p->source, ^{
+			destroy_receive(port);
+			// after the handler that may still be queued
+			dispatch_async(c->q, ^{
+				Block_release(p->handler);
+				dispatch_release(p->source);
+				free(p);
+				_os_object_release(c);
+			});
+			dispatch_release(rq);
+		});
+		pthread_mutex_lock(&c->lock);
+		p->next = c->pending;
+		c->pending = p;
+		pthread_mutex_unlock(&c->lock);
+		dispatch_activate(p->source);
+	});
+}
+
+XPC_EXPORT xpc_object_t xpc_connection_send_message_with_reply_sync(xpc_connection_t x, xpc_object_t m)
+{
+	struct conn *c = C(x);
+	if (!m || m->isa != XT(dictionary) || !c->activated) abort();
+	__block mach_port_t port = MACH_PORT_NULL;
+	dispatch_sync(c->sendq, ^{ port = send_with_reply_port(c, m); });
+	if (!port) return OBJ(&_xpc_error_connection_invalid);
+	struct xpc_received r;
+	xpc_object_t a = OBJ(&_xpc_error_connection_interrupted);
+	if (!xpc_recv(port, 0, 0, &r)) a = answer_of(c, &r);
+	destroy_receive(port);
+	return a;
+}
+
+XPC_EXPORT void xpc_connection_send_barrier(xpc_connection_t x, dispatch_block_t b)
+{
+	struct conn *c = C(x);
+	dispatch_block_t copy = Block_copy(b);
+	_os_object_retain(c);
+	dispatch_async(c->sendq, ^{
+		dispatch_async(c->q, ^{
+			copy();
+			Block_release(copy);
+			_os_object_release(c);
+		});
+	});
+}
+
+/* ---- who is at the other end ---- */
+XPC_EXPORT const char *xpc_connection_get_name(xpc_connection_t c) { return C(c)->name; }
+XPC_EXPORT uid_t xpc_connection_get_euid(xpc_connection_t c) { return C(c)->token.val[1]; }
+XPC_EXPORT gid_t xpc_connection_get_egid(xpc_connection_t c) { return C(c)->token.val[2]; }
+XPC_EXPORT pid_t xpc_connection_get_pid(xpc_connection_t c) { return (pid_t)C(c)->token.val[5]; }
+XPC_EXPORT pid_t xpc_connection_get_asid(xpc_connection_t c) { return (pid_t)C(c)->token.val[6]; }
+XPC_EXPORT void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *t) { *t = C(c)->token; }
+XPC_EXPORT void xpc_connection_set_context(xpc_connection_t c, void *context) { C(c)->context = context; }
+XPC_EXPORT void *xpc_connection_get_context(xpc_connection_t c) { return C(c)->context; }
+XPC_EXPORT void xpc_connection_set_finalizer_f(xpc_connection_t c, void (*f)(void *)) { C(c)->finalizer = f; }
+XPC_EXPORT void xpc_connection_set_target_uid(xpc_connection_t c, uid_t uid) { C(c)->target_uid = uid; }
+XPC_EXPORT void xpc_connection_set_legacy(xpc_connection_t c) { (void)c; }	// legacy connections are the only kind here
+
+/* ---- the answer to a received message ---- */
+XPC_EXPORT xpc_object_t xpc_dictionary_create_reply(xpc_object_t m)
+{
+	if (!m || m->isa != XT(dictionary)) return NULL;
+	struct xpc_dict_s *d = (void *)m;
+	if (!d->reply_id || !MACH_PORT_VALID(d->reply_port)) return NULL;
+	struct xpc_dict_s *r = (void *)xpc_dictionary_create(NULL, NULL, 0);
+	r->reply_port = d->reply_port;
+	d->reply_port = MACH_PORT_NULL;
+	if (d->conn) r->conn = (xpc_connection_t)_os_object_retain(d->conn);
+	return (xpc_object_t)r;
+}
+XPC_EXPORT xpc_connection_t xpc_dictionary_get_remote_connection(xpc_object_t m)
+{
+	return m && m->isa == XT(dictionary) ? ((struct xpc_dict_s *)m)->conn : NULL;
+}
+XPC_EXPORT void xpc_dictionary_get_audit_token(xpc_object_t m, audit_token_t *t)
+{
+	memset(t, 0, sizeof *t);
+	if (m && m->isa == XT(dictionary) && ((struct xpc_dict_s *)m)->has_token) *t = ((struct xpc_dict_s *)m)->token;
+}

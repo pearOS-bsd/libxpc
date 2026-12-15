@@ -1,0 +1,19 @@
+name: libxpc.dylib on macOS
+on:
+  push:
+    paths: ['src/**', 'tools/**', 'test/**', '.github/workflows/mac.yml']
+  pull_request:
+  workflow_dispatch:
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tools/build.sh /tmp/out
+      - name: Ours in place of Apple's
+        run: sh test/run-mac.sh /tmp/out/libxpc.dylib

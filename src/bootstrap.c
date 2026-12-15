@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// xpc_pipe and the requests to launchd (the bootstrap port).  A request is a routine of a pipe: message id 0x40000000 | routine, a dictionary,
+// a send-once right for the answer.  Numbers and keys as observed from Apple's library on macOS 26 (docs/WIRE.md).
+#include "internal.h"
+#include <errno.h>
+
+extern mach_port_t bootstrap_port;
+
+#define ROUTINE_REGISTER 0x0cc
+#define ROUTINE_CHECKIN 0x0ce
+#define ROUTINE_LOOKUP 0x0cf
+#define ROUTINE_ENDPOINT_LOOKUP 0x324	// by a connection
+#define ROUTINE_LISTENER_CHECKIN 0x325
+
+#define BOOTSTRAP_SUCCESS 0
+#define BOOTSTRAP_NOT_PRIVILEGED 1100
+#define BOOTSTRAP_UNKNOWN_SERVICE 1102
+#define BOOTSTRAP_SERVICE_ACTIVE 1103
+#define BOOTSTRAP_BAD_COUNT 1104
+#define BOOTSTRAP_NO_MEMORY 1105
+#define BOOTSTRAP_NO_CHILDREN 1106
+
+struct pipe { XPC_HEADER; mach_port_t port; uint64_t flags; };
+
+static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_object_t *reply)
+{
+	mach_port_t rp = MACH_PORT_NULL;
+	*reply = NULL;
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rp)) return ENOMEM;
+	int err = EPIPE;
+	kern_return_t kr = xpc_send(port, MACH_MSG_TYPE_COPY_SEND, rp, MACH_MSG_TYPE_MAKE_SEND_ONCE, id, msg, 0, 0);
+	if (!kr) {
+		struct xpc_received r;
+		if (!xpc_recv(rp, 0, 0, &r) && r.msg) {
+			if (MACH_PORT_VALID(r.reply)) mach_port_deallocate(mach_task_self(), r.reply);
+			*reply = r.msg;
+			err = 0;
+		}
+	}
+	mach_port_mod_refs(mach_task_self(), rp, MACH_PORT_RIGHT_RECEIVE, -1);
+	return err;
+}
+
+static struct pipe *pipe_new(mach_port_t port, uint64_t flags)	// takes a send right
+{
+	struct pipe *p = xpc_alloc(XT(pipe), sizeof *p);
+	p->port = port;
+	p->flags = flags;
+	return p;
+}
+XPC_EXPORT xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint64_t flags)
+{
+	if (MACH_PORT_VALID(port)) mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, 1);
+	return (xpc_pipe_t)pipe_new(port, flags);
+}
+XPC_EXPORT xpc_pipe_t xpc_pipe_create(const char *name, uint64_t flags)
+{
+	mach_port_t port = MACH_PORT_NULL;
+	if (xpc_launchd_lookup(name, &port, 0, 0)) return NULL;
+	return (xpc_pipe_t)pipe_new(port, flags);
+}
+XPC_EXPORT void xpc_pipe_invalidate(xpc_pipe_t x)
+{
+	struct pipe *p = (void *)x;
+	if (MACH_PORT_VALID(p->port)) mach_port_deallocate(mach_task_self(), p->port);
+	p->port = MACH_PORT_NULL;
+}
+XPC_EXPORT int xpc_pipe_routine(xpc_pipe_t x, xpc_object_t msg, xpc_object_t *reply)
+{
+	struct pipe *p = (void *)x;
+	if (!MACH_PORT_VALID(p->port)) return EPIPE;
+	return routine(p->port, 0x40000000, msg, reply);
+}
+XPC_EXPORT int xpc_pipe_routine_with_flags(xpc_pipe_t x, xpc_object_t msg, xpc_object_t *reply, uint64_t flags)
+{
+	(void)flags;
+	return xpc_pipe_routine(x, msg, reply);
+}
+XPC_EXPORT int xpc_pipe_simpleroutine(xpc_pipe_t x, xpc_object_t msg)
+{
+	struct pipe *p = (void *)x;
+	if (!MACH_PORT_VALID(p->port)) return EPIPE;
+	return xpc_send(p->port, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, msg, 0, 0) ? EPIPE : 0;
+}
+// server side of a pipe: one message from port; EIO for what is not an XPC message (a 'w00t', a notification)
+XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t flags)
+{
+	(void)flags;
+	struct xpc_received r;
+	*msg = NULL;
+	if (xpc_recv(port, 0, 0, &r)) return EIO;
+	if (r.nports) {
+		mach_port_mod_refs(mach_task_self(), r.ports[0], MACH_PORT_RIGHT_RECEIVE, -1);
+		mach_port_deallocate(mach_task_self(), r.ports[1]);
+	}
+	if (!r.msg || r.msg->isa != XT(dictionary)) return EIO;
+	struct xpc_dict_s *d = (void *)r.msg;
+	d->reply_port = r.reply;
+	d->reply_id = r.id;
+	d->token = r.token;
+	d->has_token = true;
+	*msg = r.msg;
+	return 0;
+}
+XPC_EXPORT int xpc_pipe_routine_reply(xpc_object_t reply) { return xpc_send_reply(reply) ? 0 : EINVAL; }
+
+/* ---- launchd ---- */
+static xpc_object_t request(const char *name, uint64_t flags)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_uint64(d, "flags", flags);
+	xpc_dictionary_set_string(d, "name", name);
+	xpc_dictionary_set_uint64(d, "type", 7);
+	return d;
+}
+// the right of the answer's "port", taken out of its object
+static int port_answer(xpc_object_t reply, xpc_type_t type, mach_port_t *port)
+{
+	xpc_object_t v = xpc_dictionary_get_value(reply, "port");
+	if (!v || v->isa != type) {
+		int e = (int)xpc_dictionary_get_int64(reply, "error");
+		return e ? e : ESRCH;
+	}
+	*port = ((struct xpc_port_s *)v)->port;
+	((struct xpc_port_s *)v)->port = MACH_PORT_NULL;
+	return 0;
+}
+static int ask(mach_port_t bp, int number, xpc_object_t d, xpc_type_t type, mach_port_t *port)
+{
+	xpc_object_t reply = NULL;
+	int err = MACH_PORT_VALID(bp) ? routine(bp, 0x40000000 | number, d, &reply) : EPIPE;
+	if (!err) {
+		err = port_answer(reply, type, port);
+		xpc_release(reply);
+	}
+	xpc_release(d);
+	return err;
+}
+static kern_return_t boot_error(int err)
+{
+	switch (err) {
+	case 0: return BOOTSTRAP_SUCCESS;
+	case ESRCH: case 113: return BOOTSTRAP_UNKNOWN_SERVICE;
+	case EPERM: case EACCES: return BOOTSTRAP_NOT_PRIVILEGED;
+	case EBUSY: case EALREADY: case 37 + 1000: return BOOTSTRAP_SERVICE_ACTIVE;
+	default: return err;
+	}
+}
+int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid)
+{
+	xpc_object_t d = request(name, 0);
+	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
+	(void)uid;
+	(void)flags;
+	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
+}
+int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags)
+{
+	(void)flags;
+	return ask(bootstrap_port, ROUTINE_LISTENER_CHECKIN, request(name, 0), XT(mach_recv), port);
+}
+static kern_return_t look_up(mach_port_t bp, const char *name, mach_port_t *sp, pid_t pid, uint64_t flags)
+{
+	static const unsigned char zero[16];
+	xpc_object_t d = request(name, flags);
+	xpc_dictionary_set_uuid(d, "instance", zero);
+	xpc_dictionary_set_int64(d, "targetpid", pid);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	*sp = MACH_PORT_NULL;
+	return boot_error(ask(bp, ROUTINE_LOOKUP, d, XT(mach_send), sp));
+}
+XPC_EXPORT kern_return_t bootstrap_look_up(mach_port_t bp, const char *name, mach_port_t *sp) { return look_up(bp, name, sp, 0, 0); }
+XPC_EXPORT kern_return_t bootstrap_look_up2(mach_port_t bp, const char *name, mach_port_t *sp, pid_t pid, uint64_t flags) { return look_up(bp, name, sp, pid, flags); }
+XPC_EXPORT kern_return_t bootstrap_look_up3(mach_port_t bp, const char *name, mach_port_t *sp, pid_t pid, const unsigned char *instance, uint64_t flags)
+{
+	(void)instance;
+	return look_up(bp, name, sp, pid, flags);
+}
+XPC_EXPORT kern_return_t bootstrap_check_in(mach_port_t bp, const char *name, mach_port_t *sp)
+{
+	xpc_object_t d = request(name, 0);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	*sp = MACH_PORT_NULL;
+	return boot_error(ask(bp, ROUTINE_CHECKIN, d, XT(mach_recv), sp));
+}
+XPC_EXPORT kern_return_t bootstrap_parent(mach_port_t bp, mach_port_t *parent)
+{
+	mach_port_mod_refs(mach_task_self(), bp, MACH_PORT_RIGHT_SEND, 1);
+	*parent = bp;
+	return BOOTSTRAP_SUCCESS;
+}
+XPC_EXPORT const char *bootstrap_strerror(kern_return_t r)
+{
+	switch (r) {
+	case BOOTSTRAP_SUCCESS: return "Success";
+	case BOOTSTRAP_NOT_PRIVILEGED: return "Permission denied";
+	case 1101: return "Service name already exists";
+	case BOOTSTRAP_UNKNOWN_SERVICE: return "Unknown service name";
+	case BOOTSTRAP_SERVICE_ACTIVE: return "Service is already active";
+	case BOOTSTRAP_BAD_COUNT: return "Too many lookups were requested in one request";
+	case BOOTSTRAP_NO_MEMORY: return "Out of memory";
+	case BOOTSTRAP_NO_CHILDREN: return "No children";
+	default: return mach_error_string(r);
+	}
+}
