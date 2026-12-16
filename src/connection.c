@@ -135,6 +135,10 @@ static void watch_death(struct conn *c)
 
 static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_t send);
 
+// PEAR_XPC_TRACE=1: what each connection receives and what a send returns (stderr)
+static bool trace_on(void) { static int t = -1; if (t < 0) t = getenv("PEAR_XPC_TRACE") != NULL; return t; }
+#define TRACE(...) do { if (trace_on()) { fprintf(stderr, "libxpc[%d]: ", getpid()); fprintf(stderr, __VA_ARGS__); } } while (0)
+
 static void on_receive(struct conn *c, mach_port_t port)
 {
 	for (;;) {
@@ -143,6 +147,7 @@ static void on_receive(struct conn *c, mach_port_t port)
 		bool live = !c->cancelled && c->recv == port;
 		pthread_mutex_unlock(&c->lock);
 		if (!live || xpc_recv(port, MACH_RCV_TIMEOUT, 0, &r)) return;
+		TRACE("kind %d port %x received id %#x ports %zu msg %p\n", c->kind, port, r.id, (size_t)r.nports, (void *)r.msg);
 		bool listener = c->kind == LISTENER_NAMED || c->kind == LISTENER_ANON;
 		if (r.id == XPC_HANDSHAKE_MSGID && r.nports == 2) {
 			if (listener) {
@@ -392,6 +397,7 @@ XPC_EXPORT void xpc_connection_send_message(xpc_connection_t x, xpc_object_t m)
 			pthread_mutex_unlock(&c->lock);
 			if (!ok) { if (dead) invalidate(c); break; }
 			kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, copy, 0, 0);
+			TRACE("kind %d send to %x: %s\n", c->kind, dest, kr ? mach_error_string(kr) : "ok");
 			drop_send(dest);
 			if (kr != MACH_SEND_INVALID_DEST) break;
 			peer_died(c);
