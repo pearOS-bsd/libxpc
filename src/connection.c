@@ -181,6 +181,20 @@ static void on_receive(struct conn *c, mach_port_t port)
 				c->token = r.token;
 				if (c->handler) c->handler(r.msg);
 				xpc_release(r.msg);
+			} else if (listener && r.msg->isa == XT(dictionary) && MACH_PORT_VALID(r.reply)) {
+				// a message of an xpc pipe (no handshake): the listener gets a connection of its own for it, as Apple's libxpc does
+				// (opendirectoryd, launchd's own services); it has no ports, the answer goes to the reply port of the message
+				struct conn *p = conn_new(PEER, c->name, NULL);
+				struct xpc_dict_s *d = (void *)r.msg;
+				d->reply_port = r.reply;
+				d->reply_id = r.id;
+				d->conn = (xpc_connection_t)_os_object_retain(p);
+				d->token = r.token;
+				d->has_token = true;
+				p->token = r.token;
+				if (c->handler) c->handler(OBJ(p));
+				deliver(p, r.msg);	// gives the reference of the message away
+				xpc_release(OBJ(p));
 			} else {
 				drop_send(r.reply);
 				xpc_release(r.msg);
@@ -324,7 +338,7 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 			else listen_locked(c);
 		} else if (c->kind == LISTENER_ANON) {
 			listen_locked(c);
-		} else if (c->kind == PEER) {
+		} else if (c->kind == PEER && c->recv) {	// (a peer made for a pipe message has no ports)
 			watch_death(c);
 			listen_locked(c);
 		}
