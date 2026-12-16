@@ -39,6 +39,8 @@ static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_obj
 			if (MACH_PORT_VALID(r.reply)) mach_port_deallocate(mach_task_self(), r.reply);
 			*reply = r.msg;
 			err = 0;
+		} else if (!kr2) {
+			err = EIO;	// the request was dropped: the daemon released it, the send-once right died and its notification came (what Apple's libxpc returns: EIO)
 		}
 	}
 	mach_port_mod_refs(mach_task_self(), rp, MACH_PORT_RIGHT_RECEIVE, -1);
