@@ -38,7 +38,7 @@ if [ -z "$W" ]; then
 	codesign -f -s - $LIB
 else
 	$LD -arch x86_64 -platform_version macos 14.0 14.0 -dylib -install_name ${INSTALL_NAME:-/usr/lib/system/libxpc.dylib} $VER -undefined dynamic_lookup \
-		-exported_symbols_list $R/tools/libxpc.exports $ALIAS -o $LIB $B/*.o
+		-exported_symbols_list $R/tools/libxpc.exports $PEAR_LDEXTRA $ALIAS -o $LIB $B/*.o
 fi
 cp $B/missing $OUT/stubs.txt
 echo "built: $LIB, $($NM -gU $LIB | wc -l | tr -d ' ') exports"
