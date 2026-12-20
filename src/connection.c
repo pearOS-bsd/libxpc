@@ -41,6 +41,8 @@ struct conn {
 	audit_token_t token;
 	uid_t target_uid;
 	struct pending *pending;
+	uint64_t lookup_flags;		// what the connection tells launchd when it looks the service up
+	unsigned char instance[16];
 	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
 	char *reason;			// why the connection became invalid (xpc_connection_copy_invalidation_reason)
 };
@@ -238,7 +240,7 @@ static bool connect_locked(struct conn *c)
 	for (int attempt = 0; attempt < 2; attempt++) {
 		if (!c->service) {
 			if (c->kind != CLIENT_NAMED) return false;
-			int e = xpc_launchd_lookup(c->name, &c->service, c->flags, c->target_uid);
+			int e = xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
 			if (e) {
 				if (!c->reason) asprintf(&c->reason, "Connection init failed at lookup with error %d - %s", e, xpc_strerror(e));
 				return false;
@@ -310,7 +312,7 @@ XPC_EXPORT xpc_object_t xpc_endpoint_create(xpc_connection_t x)
 	if (c->kind == LISTENER_ANON || (c->kind == LISTENER_NAMED && c->recv)) {
 		if (!mach_port_insert_right(mach_task_self(), c->recv, c->recv, MACH_MSG_TYPE_MAKE_SEND)) p = c->recv;
 	} else if (c->kind == CLIENT_NAMED || c->kind == CLIENT_ENDPOINT) {
-		if (!c->service && c->kind == CLIENT_NAMED) xpc_launchd_lookup(c->name, &c->service, c->flags, c->target_uid);
+		if (!c->service && c->kind == CLIENT_NAMED) xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
 		if (c->service && !mach_port_mod_refs(mach_task_self(), c->service, MACH_PORT_RIGHT_SEND, 1)) p = c->service;
 	}
 	pthread_mutex_unlock(&c->lock);
@@ -592,6 +594,37 @@ XPC_EXPORT pid_t xpc_connection_get_asid(xpc_connection_t c) { return (pid_t)C(c
 XPC_EXPORT void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *t) { *t = C(c)->token; }
 XPC_EXPORT void xpc_connection_set_context(xpc_connection_t c, void *context) { C(c)->context = context; }
 XPC_EXPORT void *xpc_connection_get_context(xpc_connection_t c) { return C(c)->context; }
+static void set_live_check(struct conn *c, const char *what)
+{
+	if (c->activated) xpc_api_misuse(what);
+}
+XPC_EXPORT void xpc_connection_set_instance(xpc_connection_t x, const unsigned char *uuid)
+{
+	struct conn *c = C(x);
+	set_live_check(c, "Attempt to set instance on a live connection.");
+	if (c->kind == LISTENER_NAMED || c->kind == LISTENER_ANON) xpc_api_misuse("Attempt to set instance on a listening connection.");
+	c->lookup_flags |= 4;
+	memcpy(c->instance, uuid, 16);
+}
+XPC_EXPORT void xpc_connection_set_oneshot_instance(xpc_connection_t x, const unsigned char *uuid)
+{
+	xpc_connection_set_instance(x, uuid);
+	C(x)->lookup_flags = (C(x)->lookup_flags & ~4ull) | 0x20;
+}
+XPC_EXPORT void xpc_connection_get_instance(xpc_connection_t x, unsigned char *uuid) { memcpy(uuid, C(x)->instance, 16); }
+XPC_EXPORT void xpc_connection_set_non_launching(xpc_connection_t x, bool non_launching)
+{
+	struct conn *c = C(x);
+	set_live_check(c, "Attempt to change the non-launching property on a live connection.");
+	c->lookup_flags = non_launching ? c->lookup_flags | 0x80 : c->lookup_flags & ~0x80ull;
+}
+XPC_EXPORT void xpc_connection_set_privileged(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	set_live_check(c, "Attempt to set privileged bit on a live connection.");
+	if (c->target_uid) xpc_api_misuse("Attempt to set privileged bit on a connection targetting a specific user.");
+	c->lookup_flags |= 8;
+}
 XPC_EXPORT void xpc_connection_set_event_channel(xpc_connection_t x, uint64_t channel)
 {
 	(void)channel;

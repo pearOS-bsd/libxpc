@@ -21,7 +21,7 @@ extern mach_port_t bootstrap_port;
 #define BOOTSTRAP_NO_CHILDREN 1106
 
 struct pipe { XPC_HEADER; mach_port_t port; uint64_t flags; };
-static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags);
+static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags, const unsigned char *instance);
 
 static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_object_t *reply)
 {
@@ -64,7 +64,7 @@ XPC_EXPORT xpc_pipe_t xpc_pipe_create(const char *name, uint64_t flags)
 {
 	mach_port_t port = MACH_PORT_NULL;
 	// flag 2 is the privileged pipe: the name is looked up in the system domain (libxpc: _xpc_pipe_create)
-	int e = lookup_endpoint(name, &port, flags & 2 ? 1 : 7, (flags & 2) << 2);
+	int e = lookup_endpoint(name, &port, flags & 2 ? 1 : 7, (flags & 2) << 2, NULL);
 	XPC_LOG("xpc_pipe_create(%s, %llx): %d\n", name, (unsigned long long)flags, e);
 	if (e) return NULL;
 	return (xpc_pipe_t)pipe_new(port, flags);
@@ -162,17 +162,19 @@ static kern_return_t boot_error(int err)
 	}
 }
 // type 7 is a service of the caller's own domain, type 1 one of the system (privileged pipes)
-static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags)
+static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags, const unsigned char *instance)
 {
 	xpc_object_t d = request_type(name, flags, type);
+	if (instance) xpc_dictionary_set_uuid(d, "instance", instance);
 	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
 	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
 }
-int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid)
+// flags: what the connection asked for (instance 4, privileged 8, one-shot instance 0x20, non-launching 0x80, as on the wire); privileged
+// connections look the name up in the system domain (type 1); measured with test/probe/spy.c and test/set_test.c
+int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid, const unsigned char *instance)
 {
 	(void)uid;
-	(void)flags;
-	return lookup_endpoint(name, port, 7, 0);
+	return lookup_endpoint(name, port, flags & 8 ? 1 : 7, flags, instance);
 }
 // an event channel (xpc_set_event_stream_handler) checks in with flags 0x10 and type 6, measured on Apple's library with test/probe/spy.c
 int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, bool event_channel)

@@ -126,7 +126,7 @@ void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *token);
 void xpc_bundle_dispose(xpc_object_t o);
 
 // bootstrap.c
-int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid);
+int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid, const unsigned char *instance);
 int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, bool event_channel);
 
 char *xpc_strerror(int e);
