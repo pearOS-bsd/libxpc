@@ -416,11 +416,23 @@ bool xpc_send_reply(xpc_object_t reply)
 	return true;
 }
 
+static void send_message_id(xpc_connection_t x, xpc_object_t m, mach_msg_id_t id);
 XPC_EXPORT void xpc_connection_send_message(xpc_connection_t x, xpc_object_t m)
 {
-	struct conn *c = C(x);
 	if (!m || m->isa != XT(dictionary)) abort();
 	if (xpc_send_reply(m)) return;
+	send_message_id(x, m, XPC_MSGID);
+}
+// a notification is a message with id 0x30000000 that nobody answers (decompiled: _xpc_connection_send_notification)
+XPC_EXPORT void xpc_connection_send_notification(xpc_connection_t x, xpc_object_t m)
+{
+	if (!m || m->isa != XT(dictionary)) xpc_api_misuse("Notification types other than dictionaries are not supported.");
+	if (((struct xpc_dict_s *)m)->reply_id == XPC_REPLY_MSGID) xpc_api_misuse("Reply messages must not be sent as notifications; use xpc_dictionary_send_reply()");
+	send_message_id(x, m, 0x30000000);
+}
+static void send_message_id(xpc_connection_t x, xpc_object_t m, mach_msg_id_t id)
+{
+	struct conn *c = C(x);
 	xpc_object_t copy = xpc_copy(m);
 	_os_object_retain(c);
 	dispatch_async(c->sendq, ^{
@@ -432,7 +444,7 @@ XPC_EXPORT void xpc_connection_send_message(xpc_connection_t x, xpc_object_t m)
 			bool dead = !c->cancelled && !ok && c->kind != LISTENER_NAMED && c->kind != LISTENER_ANON;
 			pthread_mutex_unlock(&c->lock);
 			if (!ok) { if (dead) invalidate(c); break; }
-			kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, copy, 0, 0);
+			kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, 0, 0, id, copy, 0, 0);
 			TRACE("kind %d send to %x: %s\n", c->kind, dest, kr ? mach_error_string(kr) : "ok");
 			drop_send(dest);
 			if (kr != MACH_SEND_INVALID_DEST) break;

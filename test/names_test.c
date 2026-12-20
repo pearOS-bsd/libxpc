@@ -9,6 +9,8 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <mach/mach.h>
+#include <sys/mman.h>
 
 extern char *xpc_strerror(int);
 extern double xpc_date_get_value_absolute(xpc_object_t);
@@ -28,6 +30,10 @@ extern char *os_transaction_copy_description(void *);
 extern const char *os_transaction_get_description(void *);
 extern uint64_t os_transaction_get_timestamp(void *);
 extern int os_transaction_needs_more_time(void);
+extern xpc_object_t xpc_mach_send_create_with_disposition(mach_port_t, int);
+extern xpc_object_t xpc_shmem_create_readonly(void *, size_t);
+extern mach_port_t xpc_mach_send_copy_right(xpc_object_t);
+extern void xpc_connection_send_notification(xpc_connection_t, xpc_object_t);
 extern void *vproc_transaction_begin(void *);
 extern void vproc_transaction_end(void *, void *);
 extern void *vproc_standby_begin(void *);
@@ -37,6 +43,7 @@ extern bool launch_data_set_errno(launch_data_t, int);
 
 #define WAIT(s) (dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0)
 
+static void child(const char *what, void (^body)(void));
 static void strerrors(void)
 {
 	for (int i = -2; i < 200; i++) printf("strerror %d: %s\n", i, xpc_strerror(i));
@@ -44,6 +51,23 @@ static void strerrors(void)
 
 static void values(void)
 {
+	mach_port_t rp;
+	mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rp);
+	xpc_object_t ms = xpc_mach_send_create_with_disposition(rp, 0x14);
+	mach_port_t cp = xpc_mach_send_copy_right(ms);
+	printf("mach_send made from a receive right: copy right valid %d\n", cp != MACH_PORT_NULL && cp != MACH_PORT_DEAD);
+	mach_port_t sp = MACH_PORT_NULL; mach_port_type_t ty = 0;
+	mach_port_insert_right(mach_task_self(), rp, rp, MACH_MSG_TYPE_MAKE_SEND); mach_port_type(mach_task_self(), rp, &ty);
+	xpc_object_t ms2 = xpc_mach_send_create_with_disposition(rp, 0x13);
+	printf("copy-disposition right valid %d\n", xpc_mach_send_copy_right(ms2) != MACH_PORT_NULL);
+	xpc_object_t ms3 = xpc_mach_send_create_with_disposition(0x12345, 0x13);
+	printf("a bad name gives dead %d\n", xpc_mach_send_copy_right(ms3) == MACH_PORT_DEAD || xpc_mach_send_copy_right(ms3) == MACH_PORT_NULL);
+	child("invalid disposition", ^{ xpc_mach_send_create_with_disposition(rp, 0x99); });
+	size_t pg = 16384; char *buf = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); strcpy(buf, "readonly text");
+	xpc_object_t sh = xpc_shmem_create_readonly(buf, pg);
+	void *map = NULL; size_t n = xpc_shmem_map(sh, &map);
+	printf("readonly shmem: mapped %d size ok %d text '%s'\n", map != NULL, n == pg, map ? (char *)map : "");
+	child("write to the readonly shmem", ^{ ((char *)map)[0] = 'X'; printf("write worked\n"); fflush(stdout); });
 	xpc_object_t d = xpc_date_create(1700000000000000000);
 	printf("date absolute %.3f value %lld\n", xpc_date_get_value_absolute(d), xpc_date_get_value(d));
 	printf("absolute of a non-date %.1f\n", xpc_date_get_value_absolute(xpc_string_create("x")));
@@ -103,6 +127,7 @@ static void connections(void)
 		xpc_release(m);
 		WAIT(got);
 	}
+	{ xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0); xpc_dictionary_set_int64(m, "n", 4); xpc_connection_send_notification(c1, m); xpc_release(m); WAIT(got); }
 	char *why = xpc_connection_copy_invalidation_reason(c1);
 	printf("reason before cancel: %s\n", why ? why : "(null)");
 	dispatch_semaphore_t inv = dispatch_semaphore_create(0);

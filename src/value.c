@@ -147,26 +147,42 @@ static mach_port_t copy_send(mach_port_t p)
 	if (MACH_PORT_VALID(p) && mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1)) return MACH_PORT_NULL;
 	return p;
 }
+// 0x11 moves the right in, 0x13 copies it, 0x14 makes one from a receive right (decompiled; a failure gives a dead name)
+XPC_EXPORT xpc_object_t xpc_mach_send_create_with_disposition(mach_port_t p, int disposition)
+{
+	if (MACH_PORT_VALID(p) && disposition != 0x11) {
+		kern_return_t kr;
+		if (disposition == 0x13) kr = mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1);
+		else if (disposition == 0x14) kr = mach_port_insert_right(mach_task_self(), p, p, MACH_MSG_TYPE_MAKE_SEND);
+		else xpc_api_misuse("Invalid disposition");
+		if (kr) p = MACH_PORT_DEAD;
+	}
+	return port_object(XT(mach_send), p);
+}
 XPC_EXPORT mach_port_t xpc_mach_send_copy_right(xpc_object_t o) { return IS(o, mach_send) ? copy_send(((struct xpc_port_s *)o)->port) : MACH_PORT_NULL; }
 XPC_EXPORT mach_port_t xpc_mach_send_get_right(xpc_object_t o) { return IS(o, mach_send) ? ((struct xpc_port_s *)o)->port : MACH_PORT_NULL; }
 
-XPC_EXPORT xpc_object_t xpc_shmem_create(void *region, size_t length)
+static xpc_object_t shmem_create(void *region, size_t length, vm_prot_t prot)
 {
 	memory_object_size_t size = length;
 	mach_port_t entry = MACH_PORT_NULL;
-	if (mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)(uintptr_t)region, VM_PROT_READ | VM_PROT_WRITE | MAP_MEM_VM_SHARE, &entry, MACH_PORT_NULL))
+	if (mach_make_memory_entry_64(mach_task_self(), &size, (memory_object_offset_t)(uintptr_t)region, prot | MAP_MEM_VM_SHARE, &entry, MACH_PORT_NULL))
 		return NULL;
 	struct xpc_shmem_s *o = xpc_alloc(XT(shmem), sizeof *o);
 	o->port = entry;
 	o->size = size;
 	return (xpc_object_t)o;
 }
+XPC_EXPORT xpc_object_t xpc_shmem_create(void *region, size_t length) { return shmem_create(region, length, VM_PROT_READ | VM_PROT_WRITE); }
+XPC_EXPORT xpc_object_t xpc_shmem_create_readonly(void *region, size_t length) { return shmem_create(region, length, VM_PROT_READ); }
 XPC_EXPORT size_t xpc_shmem_map(xpc_object_t o, void **region)
 {
 	if (!IS(o, shmem)) return 0;
 	struct xpc_shmem_s *s = (struct xpc_shmem_s *)o;
 	vm_address_t a = 0;
-	if (vm_map(mach_task_self(), &a, s->size, 0, VM_FLAGS_ANYWHERE, s->port, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE))
+	// a read-only entry (xpc_shmem_create_readonly, here or at the sender) maps read-only
+	if (vm_map(mach_task_self(), &a, s->size, 0, VM_FLAGS_ANYWHERE, s->port, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE) &&
+	    vm_map(mach_task_self(), &a, s->size, 0, VM_FLAGS_ANYWHERE, s->port, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_SHARE))
 		return 0;
 	*region = (void *)a;
 	return s->size;
