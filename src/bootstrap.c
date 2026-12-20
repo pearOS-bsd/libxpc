@@ -2,6 +2,7 @@
 // xpc_pipe and the requests to launchd (the bootstrap port).  A request is a routine of a pipe: message id 0x40000000 | routine, a dictionary,
 // a send-once right for the answer.  Numbers and keys as observed from Apple's library on macOS 26 (docs/WIRE.md).
 #include "internal.h"
+#include <syslog.h>
 #include <errno.h>
 
 extern mach_port_t bootstrap_port;
@@ -289,6 +290,51 @@ XPC_EXPORT kern_return_t bootstrap_create_server(mach_port_t bp, const char *cmd
 XPC_EXPORT kern_return_t bootstrap_unprivileged(mach_port_t bp, mach_port_t *unpriv) { (void)bp; *unpriv = MACH_PORT_NULL; return 46; }
 XPC_EXPORT kern_return_t bootstrap_status(mach_port_t bp, const char *name, int *status) { (void)bp; (void)name; (void)status; return 46; }
 XPC_EXPORT kern_return_t bootstrap_info(mach_port_t bp, void *a, void *b, void *c, void *d, void *e, void *f) { (void)bp; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return 46; }
+/* ---- events of launchd (xpc_set_event, xpc_copy_event): launchd routines 0x190 and 0x191 of the bootstrap port, request as decompiled and as read
+   with test/probe/spy.c: set {stream, name, flags, descriptor} -> {token}, remove = no descriptor, copy {stream, name} -> {event}; failures are {error} ---- */
+static int event_routine(int number, xpc_object_t d, xpc_object_t *reply)
+{
+	*reply = NULL;
+	int err = MACH_PORT_VALID(bootstrap_port) ? routine(bootstrap_port, 0x40000000 | number, d, reply) : EPIPE;
+	if (!err && *reply) {
+		int e = (int)xpc_dictionary_get_int64(*reply, "error");
+		if (e) { xpc_release(*reply); *reply = NULL; err = e; }
+	}
+	return err;
+}
+XPC_EXPORT void xpc_set_event_with_flags(const char *stream, const char *name, xpc_object_t descriptor, uint64_t flags)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_string(d, "stream", stream);
+	xpc_dictionary_set_string(d, "name", name);
+	xpc_dictionary_set_uint64(d, "flags", flags);
+	if (descriptor) xpc_dictionary_set_value(d, "descriptor", descriptor);
+	int err = event_routine(0x190, d, &reply);
+	if (err) syslog(LOG_ERR, "Could not set XPC event for stream/key: %s/%s: %d: %s", stream, name, err, xpc_strerror(err));
+	else if (descriptor) syslog(LOG_INFO, "Subscribed to event %s using token %llu", name, xpc_dictionary_get_uint64(reply, "token"));
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+}
+XPC_EXPORT void xpc_set_event(const char *stream, const char *name, xpc_object_t descriptor) { xpc_set_event_with_flags(stream, name, descriptor, 0); }
+XPC_EXPORT xpc_object_t xpc_copy_event(const char *stream, const char *name)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL, event = NULL;
+	if (stream) {
+		xpc_dictionary_set_string(d, "stream", stream);
+		if (name) xpc_dictionary_set_string(d, "name", name);
+	}
+	int err = event_routine(0x191, d, &reply);
+	if (!err) {
+		xpc_object_t v = xpc_dictionary_get_value(reply, "event");
+		err = 118;	// Bad response from server
+		if (v && v->isa == XT(dictionary)) { event = xpc_retain(v); err = 0; }
+		xpc_release(reply);
+	}
+	if (err && err != 3) syslog(LOG_ERR, "Could not copy XPC event for stream/key: %s/%s: %d: %s", stream ? stream : "(null)", name ? name : "(null)", err, xpc_strerror(err));
+	xpc_release(d);
+	return event;
+}
+
 XPC_EXPORT kern_return_t bootstrap_parent(mach_port_t bp, mach_port_t *parent)
 {
 	mach_port_mod_refs(mach_task_self(), bp, MACH_PORT_RIGHT_SEND, 1);
