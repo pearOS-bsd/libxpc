@@ -31,7 +31,7 @@ static const struct { xpc_type_t t; const char *name; uint32_t wire; } types[] =
 XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
 {
 	if (t == XT(mach_send)) return "mach send right";
-	if (t == XT(mach_recv)) return "mach recv right";
+	if (t == XT(mach_recv)) return "mach receive right";
 	for (size_t i = 0; i < sizeof types / sizeof *types; i++)
 		if (types[i].t == t) return types[i].name;
 	return "(unknown)";
@@ -197,8 +197,8 @@ static struct xpc_array_s *array(xpc_object_t o) { return IS(o, array) ? (struct
 static void array_set_owned(xpc_object_t o, size_t i, xpc_object_t v)
 {
 	struct xpc_array_s *a = array(o);
-	if (!a || (i != XPC_ARRAY_APPEND && i >= a->n)) abort();
-	if (i == XPC_ARRAY_APPEND) { array_put_owned(a, v); return; }
+	if (!a || (i != XPC_ARRAY_APPEND && i > a->n)) abort();
+	if (i == XPC_ARRAY_APPEND || i == a->n) {	/* the index of the end appends: Apple's launch_data_array_set_index counts on it */ array_put_owned(a, v); return; }
 	xpc_release(a->v[i]);
 	a->v[i] = v;
 }
@@ -457,7 +457,7 @@ ERRSTR(peer_code_signing_requirement, "Peer Forbidden")
 void xpc_dispose_contents(xpc_object_t o)
 {
 	if (IS(o, data)) free(((struct xpc_data_s *)o)->p);
-	else if (IS(o, string)) free(((struct xpc_string_s *)o)->s);
+	else if (IS(o, string)) { if (!((struct xpc_string_s *)o)->borrowed) free(((struct xpc_string_s *)o)->s); }
 	else if (IS(o, fd) || IS(o, mach_send) || IS(o, endpoint)) {
 		mach_port_t p = ((struct xpc_port_s *)o)->port;
 		if (MACH_PORT_VALID(p)) mach_port_deallocate(mach_task_self(), p);
@@ -484,5 +484,7 @@ void xpc_dispose_contents(xpc_object_t o)
 		xpc_bundle_dispose(o);
 	} else if (IS(o, connection)) {
 		xpc_connection_dispose(o);
+	} else if (IS(o, transaction)) {
+		xpc_transaction_object_dispose(o);
 	}
 }

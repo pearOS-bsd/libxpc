@@ -27,6 +27,13 @@ if [ $o != 0 ]; then
 	lldb --batch -o "settings set target.env-vars DYLD_LIBRARY_PATH=$T/lib" -o run -k "bt all" -k quit $T/xpc_test 2>&1 | tail -60
 fi
 
+# the names that were stubs: values, replies, transactions (each case in a forked child), invalidation reasons, launch_data
+clang -w -O0 $D/names_test.c -o $T/names_test || exit 1
+$T/names_test > $T/names.apple 2> $T/names.apple.err; a=$?
+DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/names_test > $T/names.ours 2> $T/names.ours.err; o=$?
+report "names_test" $T/names.apple $T/names.ours $o
+grep "not implemented" $T/names.ours.err | sort | uniq -c
+
 # Apple's frameworks and tools on top of each library; the tools are copies signed ad hoc, so that DYLD_LIBRARY_PATH applies to them
 clang -w -O1 -fobjc-arc $D/foundation_test.m -framework Foundation -o $T/foundation_test || exit 1
 for p in /usr/bin/defaults /usr/bin/plutil /usr/bin/curl /usr/bin/sips; do cp $p $T/ && codesign -f -s - $T/$(basename $p) 2>/dev/null; done

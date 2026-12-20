@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Transactions: a process with a transaction open must not be ended by launchd.  As Apple's libxpc (decompiled, macOS 26.7.2):
+// one counter under a lock; the process is marked dirty (libproc) while the counter is above 0 and transactions are enabled;
+// xpc_transaction_exit_clean ends the process as soon as the counter is 0 (at once when it is 0 already); an os_transaction object
+// is one count that its last release gives back.  Not done: the launchd routine 0x2cb that tells an XPC service about exit_clean
+// (there are no XPC services yet), the SIGTERM handler that Apple installs once a second thread exists.
+#include "internal.h"
+#include <dlfcn.h>
+#include <time.h>
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static int count;
+static bool enabled, tracked, exit_clean;
+
+static void set_dirty(bool dirty)
+{
+	static int (*fn)(pid_t, uint32_t);
+	if (!fn) fn = (int (*)(pid_t, uint32_t))dlsym(RTLD_DEFAULT, "proc_set_dirty");
+	if (fn) fn(getpid(), dirty);
+}
+static void track_dirty(void)
+{
+	static int (*fn)(pid_t, uint32_t);
+	if (!fn) fn = (int (*)(pid_t, uint32_t))dlsym(RTLD_DEFAULT, "proc_track_dirty");
+	if (fn) fn(getpid(), 1);	// PROC_DIRTY_TRACK
+}
+
+static void begin_locked(void)
+{
+	int before = count++;
+	if (count == 0) xpc_api_misuse("Underflow of transaction count.");
+	if (before < 1 && enabled) set_dirty(true);
+}
+static void end_locked(void)
+{
+	int before = count--;
+	if (before < 1) fprintf(stderr, "BUG IN CLIENT OF libxpc: Underflow of transaction count.\n");	// Apple's process goes on after it (measured)
+	if (before == 1 && enabled) {
+		set_dirty(false);
+		if (exit_clean) _exit(0);
+	}
+}
+
+XPC_EXPORT void xpc_transaction_begin(void) { pthread_mutex_lock(&lock); begin_locked(); pthread_mutex_unlock(&lock); }
+XPC_EXPORT void xpc_transaction_end(void) { pthread_mutex_lock(&lock); end_locked(); pthread_mutex_unlock(&lock); }
+XPC_EXPORT void xpc_transactions_enable(void)
+{
+	pthread_mutex_lock(&lock);
+	if (!enabled) {
+		if (!tracked) { track_dirty(); tracked = true; }
+		enabled = true;
+		if (count) set_dirty(true);
+	}
+	pthread_mutex_unlock(&lock);
+}
+XPC_EXPORT void xpc_transaction_exit_clean(void)
+{
+	pthread_mutex_lock(&lock);
+	exit_clean = true;
+	if (!count) _exit(0);
+	pthread_mutex_unlock(&lock);
+}
+XPC_EXPORT int xpc_transaction_try_exit_clean(void)
+{
+	pthread_mutex_lock(&lock);
+	if (!count) _exit(0);
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+XPC_EXPORT void xpc_transaction_interrupt_clean_exit(void)
+{
+	pthread_mutex_lock(&lock);
+	exit_clean = false;
+	pthread_mutex_unlock(&lock);
+}
+
+/* ---- os_transaction objects ---- */
+struct os_txn { XPC_HEADER; uint64_t timestamp; char *description; };
+
+XPC_EXPORT xpc_object_t os_transaction_create(const char *description)
+{
+	struct os_txn *t = xpc_alloc(XT(transaction), sizeof *t);
+	t->description = strdup(description ? description : "");
+	pthread_mutex_lock(&lock);
+	begin_locked();
+	pthread_mutex_unlock(&lock);
+	static uint64_t (*nsec)(int);
+	if (!nsec) nsec = (uint64_t (*)(int))dlsym(RTLD_DEFAULT, "clock_gettime_nsec_np");
+	if (nsec) t->timestamp = nsec(5);	// CLOCK_MONOTONIC_RAW_APPROX, as Apple's
+	else { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); t->timestamp = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
+	return (xpc_object_t)t;
+}
+void xpc_transaction_object_dispose(xpc_object_t o)
+{
+	free(((struct os_txn *)o)->description);
+	xpc_transaction_end();
+}
+XPC_EXPORT const char *os_transaction_get_description(xpc_object_t t) { return ((struct os_txn *)t)->description; }
+XPC_EXPORT char *os_transaction_copy_description(xpc_object_t t) { return strdup(((struct os_txn *)t)->description); }
+XPC_EXPORT uint64_t os_transaction_get_timestamp(xpc_object_t t) { return ((struct os_txn *)t)->timestamp; }
+XPC_EXPORT int os_transaction_needs_more_time(void) { return 0; }

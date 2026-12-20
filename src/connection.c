@@ -41,6 +41,7 @@ struct conn {
 	audit_token_t token;
 	uid_t target_uid;
 	struct pending *pending;
+	char *reason;			// why the connection became invalid (xpc_connection_copy_invalidation_reason)
 };
 #define C(x) ((struct conn *)(x))
 #define OBJ(x) ((xpc_object_t)(x))
@@ -235,7 +236,12 @@ static bool connect_locked(struct conn *c)
 	if (c->kind != CLIENT_NAMED && c->kind != CLIENT_ENDPOINT) return false;
 	for (int attempt = 0; attempt < 2; attempt++) {
 		if (!c->service) {
-			if (c->kind != CLIENT_NAMED || xpc_launchd_lookup(c->name, &c->service, c->flags, c->target_uid)) return false;
+			if (c->kind != CLIENT_NAMED) return false;
+			int e = xpc_launchd_lookup(c->name, &c->service, c->flags, c->target_uid);
+			if (e) {
+				if (!c->reason) asprintf(&c->reason, "Connection init failed at lookup with error %d - %s", e, xpc_strerror(e));
+				return false;
+			}
 		}
 		mach_port_t server = new_receive(), client = new_receive();
 		if (!server || !client || mach_port_insert_right(mach_task_self(), server, server, MACH_MSG_TYPE_MAKE_SEND)) return false;
@@ -357,7 +363,19 @@ XPC_EXPORT void xpc_connection_suspend(xpc_connection_t x) { dispatch_suspend(C(
 XPC_EXPORT void xpc_connection_cancel(xpc_connection_t x)
 {
 	struct conn *c = C(x);
+	pthread_mutex_lock(&c->lock);
+	if (!c->reason && !c->invalid_told) c->reason = strdup("xpc_connection_cancel()");
+	pthread_mutex_unlock(&c->lock);
 	invalidate(c);
+}
+// NULL while the connection is valid; the caller frees the string
+XPC_EXPORT char *xpc_connection_copy_invalidation_reason(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	pthread_mutex_lock(&c->lock);
+	char *r = c->invalid_told && c->reason ? strdup(c->reason) : NULL;
+	pthread_mutex_unlock(&c->lock);
+	return r;
 }
 void xpc_connection_dispose(xpc_connection_t x)
 {
@@ -372,6 +390,7 @@ void xpc_connection_dispose(xpc_connection_t x)
 	dispatch_release(c->q);
 	if (c->finalizer && c->context) c->finalizer(c->context);
 	free(c->name);
+	free(c->reason);
 	pthread_mutex_destroy(&c->lock);
 }
 

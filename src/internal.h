@@ -47,7 +47,7 @@ struct xpc_obj { XPC_HEADER; };
 struct xpc_bool_s { XPC_HEADER; bool v; };
 struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; };	// int64, uint64, double, date, pointer
 struct xpc_data_s { XPC_HEADER; void *p; size_t len; };
-struct xpc_string_s { XPC_HEADER; char *s; size_t len; };
+struct xpc_string_s { XPC_HEADER; char *s; size_t len; bool borrowed; };	// borrowed: xpc_string_create_no_copy
 struct xpc_uuid_s { XPC_HEADER; unsigned char u[16]; };
 struct xpc_port_s { XPC_HEADER; mach_port_t port; };					// fd (a fileport), mach_send, mach_recv, endpoint
 struct xpc_shmem_s { XPC_HEADER; mach_port_t port; uint64_t size; void *region; };
@@ -128,6 +128,12 @@ void xpc_bundle_dispose(xpc_object_t o);
 // bootstrap.c
 int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid);
 int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags);
+
+char *xpc_strerror(int e);
+// transaction.c
+void xpc_transaction_object_dispose(xpc_object_t o);
+// an API misuse of the caller: Apple's libxpc stops the process with a message
+void xpc_api_misuse(const char *what) __attribute__((noreturn));
 
 // description.c
 char *xpc_copy_description(xpc_object_t o);
