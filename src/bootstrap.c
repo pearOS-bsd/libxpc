@@ -128,9 +128,9 @@ static xpc_object_t request_type(const char *name, uint64_t flags, uint64_t type
 }
 static xpc_object_t request(const char *name, uint64_t flags) { return request_type(name, flags, 7); }
 // the right of the answer's "port", taken out of its object
-static int port_answer(xpc_object_t reply, xpc_type_t type, mach_port_t *port)
+static int port_answer_key(xpc_object_t reply, const char *key, xpc_type_t type, mach_port_t *port)
 {
-	xpc_object_t v = xpc_dictionary_get_value(reply, "port");
+	xpc_object_t v = xpc_dictionary_get_value(reply, key);
 	if (!v || v->isa != type) {
 		int e = (int)xpc_dictionary_get_int64(reply, "error");
 		return e ? e : ESRCH;
@@ -139,6 +139,7 @@ static int port_answer(xpc_object_t reply, xpc_type_t type, mach_port_t *port)
 	((struct xpc_port_s *)v)->port = MACH_PORT_NULL;
 	return 0;
 }
+static int port_answer(xpc_object_t reply, xpc_type_t type, mach_port_t *port) { return port_answer_key(reply, "port", type, port); }
 static int ask(mach_port_t bp, int number, xpc_object_t d, xpc_type_t type, mach_port_t *port)
 {
 	xpc_object_t reply = NULL;
@@ -205,6 +206,87 @@ XPC_EXPORT kern_return_t bootstrap_check_in(mach_port_t bp, const char *name, ma
 	*sp = MACH_PORT_NULL;
 	return boot_error(ask(bp, ROUTINE_CHECKIN, d, XT(mach_recv), sp));
 }
+/* ---- more of bootstrap.h; each request was read with a spy on Apple's mach_msg (test/probe/spy.c) and the answers compared (test/bs_test.c) ---- */
+#define ROUTINE_CREATE_SERVER 0xc8
+#define ROUTINE_CREATE_SERVICE 0xcd
+#define ROUTINE_GET_ROOT 0xd3
+// a routine whose answer has no port: success or {error}
+static kern_return_t plain(mach_port_t bp, int number, xpc_object_t d)
+{
+	xpc_object_t reply = NULL;
+	int err = MACH_PORT_VALID(bp) ? routine(bp, 0x40000000 | number, d, &reply) : EPIPE;
+	if (!err) {
+		err = (int)xpc_dictionary_get_int64(reply, "error");
+		xpc_release(reply);
+	}
+	xpc_release(d);
+	return boot_error(err);
+}
+XPC_EXPORT kern_return_t bootstrap_register2(mach_port_t bp, const char *name, mach_port_t port, uint64_t flags)
+{
+	xpc_object_t d = request_type(name, flags, 7);
+	xpc_dictionary_set_mach_send(d, "port", port);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	return plain(bp, ROUTINE_REGISTER, d);
+}
+XPC_EXPORT kern_return_t bootstrap_register(mach_port_t bp, const char *name, mach_port_t port) { return bootstrap_register2(bp, name, port, 0); }
+// instance: only NULL was measured; a uuid is sent as in the look-up request
+XPC_EXPORT kern_return_t bootstrap_check_in2(mach_port_t bp, const char *name, mach_port_t *sp, const unsigned char *instance)
+{
+	xpc_object_t d = request(name, 0);
+	if (instance) xpc_dictionary_set_uuid(d, "instance", instance);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	*sp = MACH_PORT_NULL;
+	return boot_error(ask(bp, ROUTINE_CHECKIN, d, XT(mach_recv), sp));
+}
+XPC_EXPORT kern_return_t bootstrap_look_up_per_user(mach_port_t bp, const char *name, uid_t uid, mach_port_t *sp)
+{
+	xpc_object_t d = request_type(name, 0x200, 2);
+	xpc_dictionary_set_uint64(d, "handle", uid);
+	*sp = MACH_PORT_NULL;
+	return boot_error(ask(bp, ROUTINE_LOOKUP, d, XT(mach_send), sp));
+}
+XPC_EXPORT kern_return_t bootstrap_get_root(mach_port_t bp, mach_port_t *root)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_uint64(d, "type", 7);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	*root = MACH_PORT_NULL;
+	int err = MACH_PORT_VALID(bp) ? routine(bp, 0x40000000 | ROUTINE_GET_ROOT, d, &reply) : EPIPE;
+	xpc_release(d);
+	if (!err) {
+		err = port_answer_key(reply, "rootport", XT(mach_send), root);
+		xpc_release(reply);
+	}
+	return boot_error(err);
+}
+XPC_EXPORT kern_return_t bootstrap_create_service(mach_port_t bp, const char *name, mach_port_t *sp)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_string(d, "name", name);
+	xpc_dictionary_set_uint64(d, "type", 7);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	*sp = MACH_PORT_NULL;
+	return plain(bp, ROUTINE_CREATE_SERVICE, d);
+}
+XPC_EXPORT kern_return_t bootstrap_create_server(mach_port_t bp, const char *cmd, uid_t uid, boolean_t on_demand, mach_port_t *server)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_string(d, "cmd", cmd);
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_value(d, "ondemand", xpc_bool_create(on_demand));
+	xpc_dictionary_set_uint64(d, "uid", uid);
+	xpc_dictionary_set_uint64(d, "type", 7);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	*server = MACH_PORT_NULL;
+	return plain(bp, ROUTINE_CREATE_SERVER, d);
+}
+// answered by the library without asking launchd (measured): KERN_NOT_SUPPORTED
+XPC_EXPORT kern_return_t bootstrap_unprivileged(mach_port_t bp, mach_port_t *unpriv) { (void)bp; *unpriv = MACH_PORT_NULL; return 46; }
+XPC_EXPORT kern_return_t bootstrap_status(mach_port_t bp, const char *name, int *status) { (void)bp; (void)name; (void)status; return 46; }
+XPC_EXPORT kern_return_t bootstrap_info(mach_port_t bp, void *a, void *b, void *c, void *d, void *e, void *f) { (void)bp; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return 46; }
 XPC_EXPORT kern_return_t bootstrap_parent(mach_port_t bp, mach_port_t *parent)
 {
 	mach_port_mod_refs(mach_task_self(), bp, MACH_PORT_RIGHT_SEND, 1);

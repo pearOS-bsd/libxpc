@@ -38,6 +38,12 @@ fi
 report "names_test" $T/names.apple $T/names.ours $o
 grep "not implemented" $T/names.ours.err | sort | uniq -c
 
+# bootstrap_* beyond look_up and check_in (register, per user, root, the ones launchd refuses)
+clang -w -O0 $D/bs_test.c -o $T/bs_test || exit 1
+$T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?
+DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_test > $T/bs.ours 2> $T/bs.ours.err; o=$?
+report "bs_test" $T/bs.apple $T/bs.ours $o
+
 # Apple's frameworks and tools on top of each library; the tools are copies signed ad hoc, so that DYLD_LIBRARY_PATH applies to them
 clang -w -O1 -fobjc-arc $D/foundation_test.m -framework Foundation -o $T/foundation_test || exit 1
 for p in /usr/bin/defaults /usr/bin/plutil /usr/bin/curl /usr/bin/sips; do cp $p $T/ && codesign -f -s - $T/$(basename $p) 2>/dev/null; done
