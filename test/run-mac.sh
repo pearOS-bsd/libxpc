@@ -54,6 +54,8 @@ report "bs_test" $T/bs.apple $T/bs.ours $o
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/data_test < $D/data-names.txt > $T/data.ours 2> /dev/null; o=$?
+# a constant that this macOS does not have (the list is macOS 26's) is left out on both sides
+for n in $(grep '	MISSING' $T/data.apple | cut -f1); do sed -i '' "/^$n	/d" $T/data.apple $T/data.ours; done
 report "data_test ($(wc -l < $D/data-names.txt | tr -d ' ') constants)" $T/data.apple $T/data.ours $o
 
 # Apple's frameworks and tools on top of each library; the tools are copies signed ad hoc, so that DYLD_LIBRARY_PATH applies to them
