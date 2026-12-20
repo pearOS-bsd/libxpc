@@ -28,6 +28,10 @@ extern char *os_transaction_copy_description(void *);
 extern const char *os_transaction_get_description(void *);
 extern uint64_t os_transaction_get_timestamp(void *);
 extern int os_transaction_needs_more_time(void);
+extern void *vproc_transaction_begin(void *);
+extern void vproc_transaction_end(void *, void *);
+extern void *vproc_standby_begin(void *);
+extern void vproc_standby_end(void *, void *);
 extern launch_data_t launch_data_new_errno(int);
 extern bool launch_data_set_errno(launch_data_t, int);
 
@@ -151,6 +155,15 @@ static void transactions(void)
 	uint64_t ts = os_transaction_get_timestamp(t);
 	printf("description '%s' '%s' timestamp set %d needs_more_time %d\n", os_transaction_get_description(t), d, ts != 0, os_transaction_needs_more_time());
 	free(d);
+	child("vproc transaction held", ^{
+		xpc_transactions_enable();
+		void *h = vproc_transaction_begin(NULL);
+		printf("handle set %d\n", h != NULL);
+		xpc_transaction_exit_clean();
+		printf("held\n"); fflush(stdout);
+		vproc_transaction_end(NULL, h);
+	});
+	printf("standby handle set %d\n", vproc_standby_begin(NULL) != NULL);
 	child("over-end", ^{ xpc_transaction_end(); });
 }
 

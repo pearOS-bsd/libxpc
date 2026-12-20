@@ -102,3 +102,12 @@ XPC_EXPORT const char *os_transaction_get_description(xpc_object_t t) { return (
 XPC_EXPORT char *os_transaction_copy_description(xpc_object_t t) { return strdup(((struct os_txn *)t)->description); }
 XPC_EXPORT uint64_t os_transaction_get_timestamp(xpc_object_t t) { return ((struct os_txn *)t)->timestamp; }
 XPC_EXPORT int os_transaction_needs_more_time(void) { return 0; }
+
+/* ---- vproc: the old names, decompiled: a vproc transaction is an XPC one; the "handle" is the address of the function ---- */
+XPC_EXPORT void *vproc_transaction_begin(void *vproc) { (void)vproc; xpc_transaction_begin(); return (void *)vproc_transaction_begin; }
+XPC_EXPORT void vproc_transaction_end(void *vproc, void *handle) { (void)vproc; (void)handle; xpc_transaction_end(); }
+XPC_EXPORT void *vproc_standby_begin(void *vproc) { (void)vproc; return (void *)vproc_standby_begin; }
+XPC_EXPORT void vproc_standby_end(void *vproc, void *handle) { (void)vproc; (void)handle; }
+extern struct xpc_bool_s _xpc_bool_false;
+XPC_EXPORT void *vproc_retain(void *vproc) { (void)vproc; return &_xpc_bool_false; }	// (Apple's library returns the object false)
+XPC_EXPORT void vproc_release(void *vproc) { (void)vproc; }
