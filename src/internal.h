@@ -127,9 +127,12 @@ void xpc_bundle_dispose(xpc_object_t o);
 
 // bootstrap.c
 int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid);
-int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags);
+int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, bool event_channel);
 
 char *xpc_strerror(int e);
+// a receive right for a reply: launchd and other hardened receivers kill a sender whose reply port lacks reply-port semantics
+// (EXC_GUARD, kGUARD_EXC_REQUIRE_REPLY_PORT_SEMANTICS): Apple's library makes it with mach_port_construct(MPO_REPLY_PORT)
+mach_port_t xpc_new_reply_port(void);
 // transaction.c
 void xpc_transaction_object_dispose(xpc_object_t o);
 // an API misuse of the caller: Apple's libxpc stops the process with a message

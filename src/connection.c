@@ -41,6 +41,7 @@ struct conn {
 	audit_token_t token;
 	uid_t target_uid;
 	struct pending *pending;
+	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
 	char *reason;			// why the connection became invalid (xpc_connection_copy_invalidation_reason)
 };
 #define C(x) ((struct conn *)(x))
@@ -340,7 +341,7 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 	bool failed = false;
 	if (!c->cancelled) {
 		if (c->kind == LISTENER_NAMED) {
-			if (xpc_launchd_checkin(c->name, &c->recv, c->flags)) failed = true;
+			if (xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel)) failed = true;
 			else listen_locked(c);
 		} else if (c->kind == LISTENER_ANON) {
 			listen_locked(c);
@@ -450,7 +451,7 @@ static mach_port_t send_with_reply_port(struct conn *c, xpc_object_t m)
 	bool dead = !c->cancelled && !ok;
 	pthread_mutex_unlock(&c->lock);
 	if (!ok) { if (dead) invalidate(c); return MACH_PORT_NULL; }
-	mach_port_t reply = new_receive();
+	mach_port_t reply = xpc_new_reply_port();
 	kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, reply, MACH_MSG_TYPE_MAKE_SEND_ONCE, XPC_MSGID, m, 0, 0);
 	drop_send(dest);
 	if (kr) {
@@ -591,6 +592,12 @@ XPC_EXPORT pid_t xpc_connection_get_asid(xpc_connection_t c) { return (pid_t)C(c
 XPC_EXPORT void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *t) { *t = C(c)->token; }
 XPC_EXPORT void xpc_connection_set_context(xpc_connection_t c, void *context) { C(c)->context = context; }
 XPC_EXPORT void *xpc_connection_get_context(xpc_connection_t c) { return C(c)->context; }
+XPC_EXPORT void xpc_connection_set_event_channel(xpc_connection_t x, uint64_t channel)
+{
+	(void)channel;
+	if (C(x)->kind == PEER) xpc_api_misuse("Can't set event channel on peer connection");
+	C(x)->event_channel = true;
+}
 XPC_EXPORT void xpc_connection_set_finalizer_f(xpc_connection_t c, void (*f)(void *)) { C(c)->finalizer = f; }
 XPC_EXPORT void xpc_connection_set_target_uid(xpc_connection_t c, uid_t uid) { C(c)->target_uid = uid; }
 XPC_EXPORT void xpc_connection_set_legacy(xpc_connection_t c) { (void)c; }	// legacy connections are the only kind here

@@ -27,7 +27,8 @@ static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_obj
 {
 	mach_port_t rp = MACH_PORT_NULL;
 	*reply = NULL;
-	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rp)) return ENOMEM;
+	rp = xpc_new_reply_port();
+	if (!rp) return ENOMEM;
 	int err = EPIPE;
 	kern_return_t kr = xpc_send(port, MACH_MSG_TYPE_COPY_SEND, rp, MACH_MSG_TYPE_MAKE_SEND_ONCE, id, msg, 0, 0);
 	XPC_LOG("routine %x: send %x\n", id, kr);
@@ -172,10 +173,12 @@ int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_
 	(void)flags;
 	return lookup_endpoint(name, port, 7, 0);
 }
-int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags)
+// an event channel (xpc_set_event_stream_handler) checks in with flags 0x10 and type 6, measured on Apple's library with test/probe/spy.c
+int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, bool event_channel)
 {
 	(void)flags;
-	return ask(bootstrap_port, ROUTINE_LISTENER_CHECKIN, request(name, 0), XT(mach_recv), port);
+	xpc_object_t d = event_channel ? request_type(name, 0x10, 6) : request(name, 0);
+	return ask(bootstrap_port, ROUTINE_LISTENER_CHECKIN, d, XT(mach_recv), port);
 }
 static kern_return_t look_up(mach_port_t bp, const char *name, mach_port_t *sp, pid_t pid, uint64_t flags)
 {

@@ -20,3 +20,15 @@ XPC_EXPORT uint64_t _pear_xpc_stub(const char *name)
 	if (trace) fprintf(stderr, "libxpc: %s is not implemented\n", name);
 	return 0;
 }
+
+#ifndef MPO_REPLY_PORT
+#define MPO_REPLY_PORT 0x1000
+#endif
+mach_port_t xpc_new_reply_port(void)
+{
+	mach_port_t p = MACH_PORT_NULL;
+	mach_port_options_t o = { .flags = MPO_REPLY_PORT };
+	if (mach_port_construct(mach_task_self(), &o, 0, &p) == KERN_SUCCESS) return p;
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p)) return MACH_PORT_NULL;	// a kernel without reply ports
+	return p;
+}
