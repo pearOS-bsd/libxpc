@@ -14,6 +14,7 @@ static bool enabled, tracked, exit_clean;
 
 static void set_dirty(bool dirty)
 {
+	XPC_LOG("transaction: dirty %d\n", dirty);
 	static int (*fn)(pid_t, uint32_t);
 	if (!fn) fn = (int (*)(pid_t, uint32_t))dlsym(RTLD_DEFAULT, "proc_set_dirty");
 	if (fn) fn(getpid(), dirty);
@@ -41,10 +42,11 @@ static void end_locked(void)
 	}
 }
 
-XPC_EXPORT void xpc_transaction_begin(void) { pthread_mutex_lock(&lock); begin_locked(); pthread_mutex_unlock(&lock); }
-XPC_EXPORT void xpc_transaction_end(void) { pthread_mutex_lock(&lock); end_locked(); pthread_mutex_unlock(&lock); }
+XPC_EXPORT void xpc_transaction_begin(void) { XPC_LOG("transaction begin\n"); pthread_mutex_lock(&lock); begin_locked(); pthread_mutex_unlock(&lock); }
+XPC_EXPORT void xpc_transaction_end(void) { XPC_LOG("transaction end\n"); pthread_mutex_lock(&lock); end_locked(); pthread_mutex_unlock(&lock); }
 XPC_EXPORT void xpc_transactions_enable(void)
 {
+	XPC_LOG("transactions enable\n");
 	pthread_mutex_lock(&lock);
 	if (!enabled) {
 		if (!tracked) { track_dirty(); tracked = true; }
@@ -55,6 +57,7 @@ XPC_EXPORT void xpc_transactions_enable(void)
 }
 XPC_EXPORT void xpc_transaction_exit_clean(void)
 {
+	XPC_LOG("transaction exit_clean (count %d)\n", count);
 	pthread_mutex_lock(&lock);
 	exit_clean = true;
 	if (!count) _exit(0);
