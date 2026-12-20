@@ -3,22 +3,21 @@
 `/usr/lib/system/libxpc.dylib` of pearOS, written from the public headers and from the behaviour of Apple's library (no code of
 Apple's, which is closed).  It speaks Apple's wire protocol (`docs/WIRE.md`): Apple's clients talk to our servers and ours to Apple's.
 
-## Status (2026-12-20)
-**Real: 249 of the 800 names** that Apple's library exports (about 30 of them are class and type symbols; 197 on 2026-12-15); **87 of the 87** that our
-own programs import; of the 464 names of the xpc, launch, vproc, bootstrap and os_transaction families that the images of the macOS 26.7.2 cache
-import, 262 are real (211 before), and the import references that still hit a stub went from 1410 to 1138.  The other names exist, so that every
-program binds, and answer 0 (`stubs.txt` of the build lists them; `PEAR_XPC_TRACE=1` names the ones a program calls).
+## Status (2026-12-20, round 2)
+**Real: 366 of the 800 names** that Apple's library exports (197 on 2026-12-15, 249 after round 1; 82 of them are string constants, about 30 are class and
+type symbols); **87 of the 87** that our own programs import; of the 464 names of the xpc, launch, vproc, bootstrap and os_transaction families that the images
+of the macOS 26.7.2 cache import, 300 are real (211 before the two rounds), and the import references that still hit a stub went from 1410 to 836.
 
-Implemented: values (null, bool, int64, uint64, double, date, data, string, uuid, fd, shmem, mach send, array, dictionary), copy,
-equality, hash, description; wire format; connections (named, anonymous, endpoint, listener, replies, barrier, cancel, errors, peer
-identity); `xpc_pipe_*`; `bootstrap_look_up` / `check_in`, `vproc_swap_string` / `integer`; property lists (XML, binary); entitlements;
-main bundle; `_availability_version_check`; transactions (`xpc_transaction_*`, `os_transaction_*`: as Apple's, with the exit-when-clean rule; the XPC-service routine 0x2cb is not sent);
-`xpc_strerror`; `xpc_dictionary_send_reply` and `_expects_reply`; `xpc_connection_copy_invalidation_reason` (cancel and failed lookup); the `launch_data_*` API
-(over XPC objects, as Apple's); `xpc_date_get_value_absolute`, `xpc_string_create_no_copy`, `xpc_endpoint_compare`, `_xpc_runtime_is_app_sandboxed`.
+Implemented: values (null, bool, int64, uint64, double, date, data, string, uuid, fd, shmem, mach send, array, dictionary), copy, equality, hash, descriptions (full,
+short, clean, debug); wire format; connections (named, anonymous, endpoint, listener, replies, barrier, cancel, errors, peer identity, notifications, instance,
+one-shot instance, non-launching, privileged, invalidation reason); `xpc_pipe_*`; `bootstrap_*` (look_up, check_in, check_in2, register, register2, look_up_per_user,
+get_root, create_service, create_server, the ones launchd refuses); `vproc_*` (swap, transaction, standby); property lists (XML, binary); entitlements; main bundle;
+`_availability_version_check`; transactions and `os_transaction`; event streams (`xpc_set_event_stream_handler`, `xpc_set_event`, `xpc_copy_event`); `xpc_strerror`;
+`launch_data_*`; the string constants (`XPC_ACTIVITY_*`, coalition and event keys).  Reply ports are made with reply-port semantics (launchd kills a sender without them).
 
-Not implemented: `xpc_activity_*`, event streams (`xpc_set_event_stream_handler`, `xpc_set_event`: Apple's listener for the stream is a channel connection whose
-check-in with launchd is not known), XPC services (`xpc_main`), sessions, listeners (`xpc_listener_*`), rich errors, `launch_data_pack/unpack`, `launch_msg` and the
-rest of `vproc`, serializer and file transfer SPI, peer code-signing requirements, `xpc_connection_copy_invalidation_reason`.
+Not implemented: `xpc_activity_*` (the scheduler is `dasd`; see docs), `xpc_main` and XPC services (`_xpc_service_routine` 0x2c7/0x2cb/0x2ce, not captured),
+sessions, listeners (`xpc_listener_*`), rich errors, `launch_msg`, `xpc_connection_kill`, `xpc_copy_bootstrap`, `xpc_dictionary_handoff_reply`, event publishers,
+peer code-signing requirements; the rest of the stubs are listed in `stubs.txt` of the build.
 
 Known difference: libinfo's requests to Apple's opendirectoryd get no answer with our library (`id` shows no names, `dscacheutil` finds no
 user), and `launchctl list` needs `_xpc_pipe_interface_routine`; see `docs/LIBXPC.md` in pearOS-bsd/docs.  A dozen other Apple tools print the same.
@@ -31,7 +30,7 @@ user), and `launchctl list` needs `_xpc_pipe_interface_routine`; see `docs/LIBXP
     sh test/run-mac.sh OUT/libxpc.dylib  # on macOS
 
 The same programs run with Apple's library and with ours in its place (`DYLD_LIBRARY_PATH`; nothing on the system changes) and must print
-the same: values, pipes, bootstrap errors, connections, the names of `test/names_test.c` (replies, transactions in forked children, `xpc_strerror`, invalidation reasons, `launch_data`); the four pairs of client and server over a launchd job; Foundation
+the same: values, pipes, bootstrap errors, connections, `test/names_test.c` (replies, transactions in forked children, `xpc_strerror`, invalidation reasons, `launch_data`), `bs_test.c`, `desc_test.c`, `data_test.c` (82 constants), `events.sh` (a `LaunchEvents` job), `lookup-flags.sh` (the look-up request seen with a spy on `mach_msg`, `test/probe/spy.c`); the four pairs of client and server over a launchd job; Foundation
 (`NSUserDefaults`, `CFPreferences`, `NSXPCConnection`) and Apple's `defaults`, `plutil`, `curl`, `sips`.
 
 Source: our own (BSD-2-Clause).  Candidates looked at and not used: `upstream/PureDarwin-XPC` serialises with libnv, so it cannot talk to
