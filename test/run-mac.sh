@@ -31,6 +31,10 @@ fi
 clang -w -O0 $D/names_test.c -o $T/names_test || exit 1
 $T/names_test > $T/names.apple 2> $T/names.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/names_test > $T/names.ours 2> $T/names.ours.err; o=$?
+# macOS 26 is what we copy: macOS 15 has fewer launchd error texts (163 and up) and says "failed at lookup" without "Connection init"
+if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
+	for f in $T/names.apple $T/names.ours; do sed -i '' -e '/^strerror 16[3-9]/d' -e '/^reason of a missing service/d' $f; done
+fi
 report "names_test" $T/names.apple $T/names.ours $o
 grep "not implemented" $T/names.ours.err | sort | uniq -c
 
