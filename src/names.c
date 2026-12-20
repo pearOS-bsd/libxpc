@@ -268,3 +268,12 @@ XPC_EXPORT size_t launch_data_get_opaque_size(launch_data_t d) { return xpc_data
 XPC_EXPORT int launch_data_get_errno(launch_data_t d) { return (int)xpc_uint64_get_value(d); }
 XPC_EXPORT int launch_data_get_fd(launch_data_t d) { return xpc_fd_dup(d); }
 XPC_EXPORT mach_port_t launch_data_get_machport(launch_data_t d) { return IS(d, mach_recv) ? ((struct xpc_port_s *)d)->port : MACH_PORT_NULL; }
+
+// the old wire format of launchd is gone: Apple's library packs nothing, unpacks nothing and has no descriptor to wait on (measured)
+XPC_EXPORT size_t launch_data_pack(launch_data_t d, void *where, size_t len, int *fd_where, size_t *fd_cnt) { (void)d; (void)where; (void)len; (void)fd_where; (void)fd_cnt; return 0; }
+XPC_EXPORT launch_data_t launch_data_unpack(void *data, size_t size, int *fds, size_t fd_cnt, size_t *data_offset, size_t *fd_offset)
+{
+	(void)data; (void)size; (void)fds; (void)fd_cnt; (void)data_offset; (void)fd_offset;
+	return NULL;
+}
+XPC_EXPORT int launch_get_fd(void) { return -1; }

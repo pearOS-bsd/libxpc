@@ -40,6 +40,9 @@ extern void *vproc_standby_begin(void *);
 extern void vproc_standby_end(void *, void *);
 extern launch_data_t launch_data_new_errno(int);
 extern bool launch_data_set_errno(launch_data_t, int);
+extern int launch_get_fd(void);
+extern size_t launch_data_pack(launch_data_t, void *, size_t, int *, size_t *);
+extern launch_data_t launch_data_unpack(void *, size_t, int *, size_t, size_t *, size_t *);
 
 #define WAIT(s) (dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0)
 
@@ -234,6 +237,8 @@ static void launchdata(void)
 	launch_data_dict_insert(d, launch_data_new_integer(1), "later");
 	printf("copy after a later insert: %zu, original %zu\n", launch_data_dict_get_count(c), launch_data_dict_get_count(d));
 	launch_data_free(c);
+	{ char buf[256]; int fds[4]; size_t nf = 4, off = 0, fo = 0;
+	  printf("pack %zu unpack %p get_fd %d\n", launch_data_pack(launch_data_new_integer(5), buf, sizeof buf, fds, &nf), (void *)launch_data_unpack(buf, sizeof buf, NULL, 0, &off, &fo), launch_get_fd()); }
 	child("alloc fd", ^{ launch_data_t x = launch_data_alloc(LAUNCH_DATA_FD); printf("fd alloc %p\n", (void *)(x != NULL)); fflush(stdout); });
 	child("alloc machport", ^{ launch_data_t x = launch_data_alloc(LAUNCH_DATA_MACHPORT); printf("port alloc %p\n", (void *)(x != NULL)); fflush(stdout); });
 	child("get_string of an integer", ^{ launch_data_t x = launch_data_new_integer(3); printf("string %p integer-of-string %lld\n", (void *)launch_data_get_string(x), launch_data_get_integer(launch_data_new_string("x"))); fflush(stdout); });
