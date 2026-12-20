@@ -38,6 +38,12 @@ fi
 report "names_test" $T/names.apple $T/names.ours $o
 grep "not implemented" $T/names.ours.err | sort | uniq -c
 
+# the short and clean descriptions of every value type
+clang -w -O0 $D/desc_test.c -o $T/desc_test || exit 1
+$T/desc_test > $T/desc.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/desc_test > $T/desc.ours 2> /dev/null; o=$?
+report "desc_test" $T/desc.apple $T/desc.ours $o
+
 # bootstrap_* beyond look_up and check_in (register, per user, root, the ones launchd refuses)
 clang -w -O0 $D/bs_test.c -o $T/bs_test || exit 1
 $T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?

@@ -109,3 +109,59 @@ XPC_EXPORT char *xpc_copy_description(xpc_object_t o)
 	describe(&b, o, 0);
 	return b.p;
 }
+
+/* ---- the short and the clean description (decompiled: _xpc_copy_short_description and _xpc_copy_clean_description call the type's own function;
+   measured on every value type with test/desc_test.c): a value prints as itself, a dictionary as {key => value} and an array with its children
+   in the clean form; the short form of an array is only its count.  Types not measured (fd, shmem, mach ports, connections...) print as xpc_copy_description. */
+static void plain(struct buf *b, xpc_object_t o, int depth, bool clean)
+{
+	xpc_type_t t = o->isa;
+	if (t == XT(null)) add(b, "NULL");
+	else if (t == XT(bool)) add(b, "%s", ((struct xpc_bool_s *)o)->v ? "true" : "false");
+	else if (t == XT(int64)) add(b, "%lld", (long long)((struct xpc_num_s *)o)->v.i);
+	else if (t == XT(uint64)) add(b, "%llu", (unsigned long long)((struct xpc_num_s *)o)->v.u);
+	else if (t == XT(double)) add(b, "%f", ((struct xpc_num_s *)o)->v.d);
+	else if (t == XT(string)) add(b, "%s", ((struct xpc_string_s *)o)->s);
+	else if (t == XT(data)) {
+		struct xpc_data_s *d = (void *)o;
+		add(b, "0x");
+		for (size_t i = 0; i < d->len; i++) add(b, "%02x", ((unsigned char *)d->p)[i]);
+	} else if (t == XT(date)) {
+		time_t s = ((struct xpc_num_s *)o)->v.i / 1000000000;
+		struct tm tm;
+		char str[64] = "";
+		localtime_r(&s, &tm);
+		strftime(str, sizeof str, "%a %b %e %H:%M:%S %Y %Z", &tm);
+		add(b, "%s", str);
+	} else if (t == XT(uuid)) {
+		const unsigned char *u = ((struct xpc_uuid_s *)o)->u;
+		add(b, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+		    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+	} else if (t == XT(dictionary) || t == XT(error)) {
+		struct xpc_dict_s *d = (void *)o;
+		add(b, "{\n");
+		for (size_t i = 0; i < d->n; i++) {
+			tabs(b, depth + 1);
+			add(b, "%s => ", d->e[i].key);
+			plain(b, d->e[i].val, depth + 1, true);
+			add(b, "\n");
+		}
+		tabs(b, depth);
+		add(b, "}");
+	} else if (t == XT(array)) {
+		struct xpc_array_s *a = (void *)o;
+		if (!clean) { add(b, "[<count = %zu>]", a->n); return; }
+		add(b, "[<capacity = %zu>\n", a->cap);
+		for (size_t i = 0; i < a->n; i++) {
+			tabs(b, depth + 1);
+			add(b, "%zu: ", i);
+			plain(b, a->v[i], depth + 1, true);
+			add(b, "\n");
+		}
+		tabs(b, depth);
+		add(b, "]");
+	} else describe(b, o, depth);
+}
+XPC_EXPORT char *xpc_copy_short_description(xpc_object_t o) { struct buf b = { 0 }; plain(&b, o, 0, false); return b.p ? b.p : strdup(""); }
+XPC_EXPORT char *xpc_copy_clean_description(xpc_object_t o) { struct buf b = { 0 }; plain(&b, o, 0, true); return b.p ? b.p : strdup(""); }
+XPC_EXPORT char *xpc_copy_debug_description(xpc_object_t o) { return xpc_copy_description(o); }	// measured: the same text as xpc_copy_description
