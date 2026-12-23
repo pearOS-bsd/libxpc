@@ -2,6 +2,14 @@
 // xpc_create_from_plist: XML and binary ("bplist00") property lists to XPC objects (the formats of Apple's CFPropertyList).
 #include "internal.h"
 #include <time.h>
+#include <dispatch/dispatch.h>
+
+// xpc_create_from_plist_with_string_cache(data, len, cache1, cache2): the keys of dictionaries are strings of cache1, the string values are strings of cache2
+// (Apple's library, measured with test/plist_cache_test.c: one lookup of the cache per key and per string value, in XML and in binary plists)
+extern xpc_object_t xpc_string_create_cached(const char *text, xpc_object_t cache);
+static xpc_object_t cached_string(const char *s, xpc_object_t cache) { return cache ? xpc_string_create_cached(s, cache) : xpc_string_create(s); }
+static __thread xpc_object_t key_cache, value_cache;	// set for the duration of one parse
+static __thread bool key_next;	// bin_object: the next string is a dictionary key
 
 #define DEPTH 32
 #define EPOCH_2001 978307200
@@ -35,6 +43,8 @@ static xpc_object_t bin_object(struct bin *b, uint64_t index, int depth)
 {
 	if (index >= b->count || depth > DEPTH || !b->budget) return NULL;
 	b->budget--;
+	xpc_object_t scache = key_next ? key_cache : value_cache;
+	key_next = false;
 	size_t at = be(b->p + b->table + index * b->osize, b->osize);
 	if (at >= b->n) return NULL;
 	uint8_t m = b->p[at];
@@ -62,7 +72,7 @@ static xpc_object_t bin_object(struct bin *b, uint64_t index, int depth)
 	case 0x5: case 0x7: {
 		if (n > b->n - at) return NULL;
 		char *s = strndup((const char *)b->p + at, n);
-		xpc_object_t r = xpc_string_create(s);
+		xpc_object_t r = cached_string(s, scache);
 		free(s);
 		return r;
 	}
@@ -75,7 +85,7 @@ static xpc_object_t bin_object(struct bin *b, uint64_t index, int depth)
 			utf8(&o, c);
 		}
 		*o = 0;
-		xpc_object_t r = xpc_string_create(s);
+		xpc_object_t r = cached_string(s, scache);
 		free(s);
 		return r;
 	}
@@ -86,7 +96,9 @@ static xpc_object_t bin_object(struct bin *b, uint64_t index, int depth)
 		for (uint64_t i = 0; i < n; i++) {
 			xpc_object_t key = NULL, v;
 			if (isdict) {
+				key_next = true;
 				key = bin_object(b, be(b->p + at + i * b->rsize, b->rsize), depth + 1);
+				key_next = false;
 				v = bin_object(b, be(b->p + at + (n + i) * b->rsize, b->rsize), depth + 1);
 			} else {
 				v = bin_object(b, be(b->p + at + i * b->rsize, b->rsize), depth + 1);
@@ -97,7 +109,7 @@ static xpc_object_t bin_object(struct bin *b, uint64_t index, int depth)
 				xpc_release(r);
 				return NULL;
 			}
-			if (isdict) { dict_put_owned((struct xpc_dict_s *)r, ((struct xpc_string_s *)key)->s, v); xpc_release(key); }
+			if (isdict) { if (key_cache) dict_put_owned_keyobj((struct xpc_dict_s *)r, key, v); else { dict_put_owned((struct xpc_dict_s *)r, ((struct xpc_string_s *)key)->s, v); xpc_release(key); } }
 			else array_put_owned((struct xpc_array_s *)r, v);
 		}
 		return r;
@@ -193,7 +205,11 @@ static xpc_object_t xml_value(struct xml *x, const char *name, bool empty, int d
 			}
 			xpc_object_t v = xml_value(x, n, e, depth + 1);
 			if (!v) goto bad;
-			if (isdict) { dict_put_owned((struct xpc_dict_s *)r, key, v); free(key); key = NULL; }
+			if (isdict) {
+				if (key_cache) dict_put_owned_keyobj((struct xpc_dict_s *)r, xpc_string_create_cached(key, key_cache), v);
+				else dict_put_owned((struct xpc_dict_s *)r, key, v);
+				free(key); key = NULL;
+			}
 			else array_put_owned((struct xpc_array_s *)r, v);
 		}
 		free(key);
@@ -206,7 +222,7 @@ static xpc_object_t xml_value(struct xml *x, const char *name, bool empty, int d
 	char *s = empty ? strdup("") : text(x);
 	if (!empty) tag(x, n, &close, &e);
 	xpc_object_t r = NULL;
-	if (!strcmp(name, "string")) r = xpc_string_create(s);
+	if (!strcmp(name, "string")) r = cached_string(s, value_cache);
 	else if (!strcmp(name, "integer")) r = xpc_int64_create((int64_t)strtoull(s, NULL, 0));
 	else if (!strcmp(name, "real")) r = xpc_double_create(strtod(s, NULL));
 	else if (!strcmp(name, "data")) r = base64(s);
@@ -222,23 +238,77 @@ static xpc_object_t xml_value(struct xml *x, const char *name, bool empty, int d
 	return r;
 }
 
-XPC_EXPORT xpc_object_t xpc_create_from_plist(const void *data, size_t len)
+// the text of an XML plist as UTF-8: Apple's library runs dispatch_data_create_with_transform(UTF_ANY -> UTF8) over it, which takes the byte order mark of UTF-16 and
+// UTF-32 into account (measured: little endian UTF-16 without a mark is not text, a UTF-8 mark is skipped)
+static char *to_utf8(const uint8_t *p, size_t n, size_t *out)
+{
+	char *r = malloc(n * 4 + 4), *o = r;
+	if (!r) return NULL;
+	int w = 1; bool big = true; size_t i = 0;
+	if (n >= 4 && p[0] == 0 && p[1] == 0 && p[2] == 0xfe && p[3] == 0xff) w = 4, i = 4;
+	else if (n >= 4 && p[0] == 0xff && p[1] == 0xfe && p[2] == 0 && p[3] == 0) w = 4, big = false, i = 4;
+	else if (n >= 2 && p[0] == 0xfe && p[1] == 0xff) w = 2, i = 2;
+	else if (n >= 2 && p[0] == 0xff && p[1] == 0xfe) w = 2, big = false, i = 2;
+	else if (n >= 3 && p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) { memcpy(r, p + 3, n - 3); *out = n - 3; return r; }
+	if (w == 1) { memcpy(r, p, n); *out = n; return r; }
+	for (; i + w <= n; i += w) {
+		uint32_t c = 0;
+		for (int k = 0; k < w; k++) c |= (uint32_t)p[i + (big ? k : w - 1 - k)] << (8 * (w - 1 - k));
+		if (w == 2 && c >= 0xd800 && c < 0xdc00 && i + 4 <= n) {
+			uint32_t d = 0;
+			for (int k = 0; k < 2; k++) d |= (uint32_t)p[i + 2 + (big ? k : 1 - k)] << (8 * (1 - k));
+			if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i += 2; }
+		}
+		utf8(&o, c);
+	}
+	*out = (size_t)(o - r);
+	return r;
+}
+XPC_EXPORT xpc_object_t xpc_create_from_plist_with_string_cache(const void *data, size_t len, xpc_object_t cache1, xpc_object_t cache2)
 {
 	const uint8_t *p = data;
-	if (len >= 40 && !memcmp(p, "bplist0", 7)) {
-		const uint8_t *t = p + len - 32;
-		struct bin b = { p, len - 32, 0, t[6], t[7], be(t + 8, 8), 100000 };
-		uint64_t top = be(t + 16, 8);
-		b.table = be(t + 24, 8);
-		if (!b.osize || b.osize > 8 || !b.rsize || b.rsize > 8 || b.table >= b.n || b.count > (b.n - b.table) / b.osize) return NULL;
-		return bin_object(&b, top, 0);
+	if (len < 9) return NULL;
+	key_cache = cache1; value_cache = cache2; key_next = false;
+	xpc_object_t result = NULL;
+	if (!memcmp(p, "bplist", 6)) {
+		if (len >= 41 && !memcmp(p + 3, "ist0", 4)) {
+			const uint8_t *t = p + len - 32;
+			struct bin b = { p, len - 32, 0, t[6], t[7], be(t + 8, 8), 100000 };
+			uint64_t top = be(t + 16, 8);
+			b.table = be(t + 24, 8);
+			if (b.osize && b.osize <= 8 && b.rsize && b.rsize <= 8 && b.table < b.n && b.count <= (b.n - b.table) / b.osize) result = bin_object(&b, top, 0);
+		}
+	} else {
+		size_t n = 0;
+		char *text = to_utf8(p, len, &n);
+		if (text) {
+			struct xml x = { text, text + n };
+			char name[16];
+			bool close, empty;
+			while (tag(&x, name, &close, &empty)) {
+				if (close) break;
+				if (strcmp(name, "plist")) { result = xml_value(&x, name, empty, 0); break; }
+			}
+			free(text);
+		}
 	}
-	struct xml x = { data, (const char *)data + len };
-	char n[16];
-	bool close, empty;
-	while (tag(&x, n, &close, &empty)) {
-		if (close) return NULL;
-		if (strcmp(n, "plist")) return xml_value(&x, n, empty, 0);
-	}
-	return NULL;
+	key_cache = value_cache = NULL;
+	return result;
+}
+XPC_EXPORT xpc_object_t xpc_create_from_plist(const void *data, size_t len) { return xpc_create_from_plist_with_string_cache(data, len, NULL, NULL); }
+// libxpc: __xpc_create_from_plist_descriptor_block_invoke: the whole file is read on the queue; the handler gets the object (NULL when the read or the parse failed)
+XPC_EXPORT void xpc_create_from_plist_descriptor(int fd, dispatch_queue_t queue, void (^handler)(xpc_object_t))
+{
+	void (^h)(xpc_object_t) = Block_copy(handler);
+	dispatch_read(fd, (size_t)-1, queue, ^(dispatch_data_t data, int error) {
+		xpc_object_t o = NULL;
+		if (!error) {
+			const void *buf = NULL; size_t n = 0;
+			dispatch_data_t map = dispatch_data_create_map(data, &buf, &n);
+			if (map) { o = xpc_create_from_plist_with_string_cache(buf, n, NULL, NULL); dispatch_release(map); }
+		}
+		h(o);
+		if (o) xpc_release(o);
+		Block_release(h);
+	});
 }

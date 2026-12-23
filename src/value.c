@@ -35,6 +35,7 @@ XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
 	if (t == XT(mach_recv)) return "mach receive right";
 	if (t == XT(mach_send_once)) return "mach send once right";
 	if (t == XT(string_cache)) return "string cache";
+	if (t == XT(service_instance)) return "service instance";	// measured: the type of what an attach handler gets
 	// measured on macOS 26: a rich error is a type with a name; sessions, listeners and peer requirements are extension types without one
 	// (_xpc_type_get_name: "<unknown>" when __xpc_get_extension_type_vtable finds none)
 	if (t == XT(rich_error)) return "rich error";
@@ -284,7 +285,15 @@ void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v)
 		if (!d->e) abort();
 	}
 	d->e[d->n].key = strdup(key);
+	d->e[d->n].keyobj = NULL;
 	d->e[d->n++].val = v;
+}
+void dict_put_owned_keyobj(struct xpc_dict_s *d, xpc_object_t keystring, xpc_object_t v)
+{
+	struct xpc_entry *e = find(d, ((struct xpc_string_s *)keystring)->s);
+	if (e) { xpc_release(keystring); xpc_release(e->val); e->val = v; return; }
+	dict_put_owned(d, ((struct xpc_string_s *)keystring)->s, v);
+	d->e[d->n - 1].keyobj = keystring;
 }
 XPC_EXPORT xpc_object_t xpc_dictionary_create(const char *const *keys, const xpc_object_t *values, size_t n)
 {
@@ -304,6 +313,7 @@ XPC_EXPORT void xpc_dictionary_set_value(xpc_object_t o, const char *key, xpc_ob
 	struct xpc_entry *e = find(d, key);
 	if (!e) return;
 	free(e->key);
+	if (e->keyobj) xpc_release(e->keyobj);
 	xpc_release(e->val);
 	memmove(e, e + 1, (d->n - (size_t)(e - d->e) - 1) * sizeof *e);
 	d->n--;
@@ -527,7 +537,7 @@ void xpc_dispose_contents(xpc_object_t o)
 	if (IS(o, data)) free(((struct xpc_data_s *)o)->p);
 	else if (IS(o, string_cache)) xpc_string_cache_dispose(o);
 	else if (IS(o, string)) { if (((struct xpc_string_s *)o)->cache) xpc_string_cache_forget((struct xpc_string_s *)o); if (!((struct xpc_string_s *)o)->borrowed) free(((struct xpc_string_s *)o)->s); }
-	else if (IS(o, fd) || IS(o, mach_send) || IS(o, endpoint)) {
+	else if (IS(o, fd) || IS(o, mach_send) || IS(o, mach_send_once) || IS(o, endpoint)) {
 		mach_port_t p = ((struct xpc_port_s *)o)->port;
 		if (MACH_PORT_VALID(p)) mach_port_deallocate(mach_task_self(), p);
 	} else if (IS(o, shmem)) {
@@ -543,6 +553,7 @@ void xpc_dispose_contents(xpc_object_t o)
 		struct xpc_dict_s *d = (void *)o;
 		for (size_t i = 0; i < d->n; i++) {
 			free(d->e[i].key);
+			if (d->e[i].keyobj) xpc_release(d->e[i].keyobj);
 			xpc_release(d->e[i].val);
 		}
 		free(d->e);

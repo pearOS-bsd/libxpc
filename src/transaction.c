@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include <signal.h>
 #include <time.h>
+#include <syslog.h>
 extern void xpc_dictionary_set_bool(xpc_object_t d, const char *key, bool v);
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -112,24 +113,36 @@ XPC_EXPORT void xpc_transaction_interrupt_clean_exit(void)
 }
 
 /* ---- os_transaction objects ---- */
-struct os_txn { XPC_HEADER; uint64_t timestamp; char *description; void *ra; };	// ra: the return address of os_transaction_create (libxpc: os_transaction_get_ra)
+struct os_txn { XPC_HEADER; uint64_t timestamp; char *description; void *ra; struct os_txn *prev, *next; };
+static struct os_txn *live;	// the os_transaction objects that are alive, for os_transaction_log_active (libxpc: __transaction_snapshot_new_locked)
+static int live_count;	// ra: the return address of os_transaction_create (libxpc: os_transaction_get_ra)
 
 XPC_EXPORT xpc_object_t os_transaction_create(const char *description)
 {
 	struct os_txn *t = xpc_alloc(XT(transaction), sizeof *t);
 	t->description = strdup(description ? description : "");
 	t->ra = __builtin_return_address(0);
-	pthread_mutex_lock(&lock);
-	begin_locked();
-	pthread_mutex_unlock(&lock);
 	static uint64_t (*nsec)(int);
 	if (!nsec) nsec = (uint64_t (*)(int))dlsym(RTLD_DEFAULT, "clock_gettime_nsec_np");
 	if (nsec) t->timestamp = nsec(5);	// CLOCK_MONOTONIC_RAW_APPROX, as Apple's
 	else { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); t->timestamp = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
+	pthread_mutex_lock(&lock);
+	begin_locked();
+	t->next = live;
+	if (live) live->prev = t;
+	live = t;
+	live_count++;
+	pthread_mutex_unlock(&lock);
 	return (xpc_object_t)t;
 }
 void xpc_transaction_object_dispose(xpc_object_t o)
 {
+	struct os_txn *t = (struct os_txn *)o;
+	pthread_mutex_lock(&lock);
+	if (t->prev) t->prev->next = t->next; else if (live == t) live = t->next;
+	if (t->next) t->next->prev = t->prev;
+	live_count--;
+	pthread_mutex_unlock(&lock);
 	free(((struct os_txn *)o)->description);
 	xpc_transaction_end();
 }
@@ -154,4 +167,26 @@ XPC_EXPORT void _vproc_transaction_try_exit(void)
 	pthread_mutex_lock(&lock);
 	if (count == 0) _exit(0);
 	pthread_mutex_unlock(&lock);
+}
+
+// libxpc: os_transaction_log_active(reason): the transactions that are still open go to the log: "Remaining transactions <reason>: <n> (<a> os_transaction +
+// <b> xpc_transaction_begin)" (", list follows" when there are os_transaction objects) and one line "os_transaction: '<description>', created <s> sec ago" for each
+// of them.  Apple writes with os_log (category of libxpc); the log of this library is syslog, as everywhere in it
+XPC_EXPORT void os_transaction_log_active(const char *reason)
+{
+	pthread_mutex_lock(&lock);
+	int os = live_count, xpc = count - live_count;
+	size_t n = (size_t)os;
+	char **desc = calloc(n + 1, sizeof *desc);
+	uint64_t *age = calloc(n + 1, sizeof *age);
+	static uint64_t (*nsec)(int);
+	if (!nsec) nsec = (uint64_t (*)(int))dlsym(RTLD_DEFAULT, "clock_gettime_nsec_np");
+	uint64_t now = 0;
+	if (nsec) now = nsec(5); else { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); now = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
+	size_t i = 0;
+	for (struct os_txn *t = live; t && i < n; t = t->next, i++) { desc[i] = strdup(t->description); age[i] = (now - t->timestamp) / 1000000000; }
+	pthread_mutex_unlock(&lock);
+	syslog(LOG_NOTICE, "Remaining transactions %s: %d (%d os_transaction + %d xpc_transaction_begin)%s", reason, os + xpc, os, xpc, os ? ", list follows" : "");
+	for (i = 0; i < n; i++) { syslog(LOG_NOTICE, "os_transaction: '%s', created %llu sec ago", desc[i], (unsigned long long)age[i]); free(desc[i]); }
+	free(desc); free(age);
 }

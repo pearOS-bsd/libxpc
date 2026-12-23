@@ -48,6 +48,8 @@ struct conn {
 	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
 	uint64_t channel_token;		// ... and a client with a token reaches the subscriber of that event (xpc_event_publisher_fire)
 	bool svc_client;		// xpc_connection_create(name): a service of the bundle of the process (launchd's pid domain), not a mach service
+	bool legacy;			// xpc_connection_create_mach_service, xpc_connection_set_legacy: a mach service, not a service of the bundle (Apple's 0x4)
+	bool internal;			// a connection of the library's own life cycle (_xpc_connection_create_internal_listener): the public activate, resume, suspend and cancel refuse it
 	bool svc_listener;		// the listener of an XPC service (xpc_main): checks in with type 6, not 7
 	uint8_t bs_type;		// xpc_connection_set_bs_type: 0 none, 1 TBD, 2 launching endpoint, 3 non-launching endpoint
 	bool no_logging;		// __xpc_connection_set_logging(c, false)
@@ -86,6 +88,14 @@ static struct conn *conn_new(int kind, const char *name, dispatch_queue_t target
 	struct conn *c = xpc_alloc(XT(connection), sizeof *c);
 	pthread_mutex_init(&c->lock, NULL);
 	c->kind = kind;
+	// a listener has the audit token of its own process (libxpc: _xpc_get_self_audit_token), a client none yet: all ones, pid 0
+	if (kind == LISTENER_NAMED || kind == LISTENER_ANON) {
+		mach_msg_type_number_t cnt = TASK_AUDIT_TOKEN_COUNT;
+		if (task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&c->token, &cnt)) memset(&c->token, 0xff, sizeof c->token);
+	} else if (kind != PEER) {
+		memset(&c->token, 0xff, sizeof c->token);
+		c->token.val[5] = 0;
+	}
 	c->name = name ? strdup(name) : NULL;
 	c->q = dispatch_queue_create("com.apple.xpc.connection", NULL);
 	c->sendq = dispatch_queue_create("com.apple.xpc.connection.send", NULL);
@@ -405,15 +415,26 @@ XPC_EXPORT xpc_connection_t xpc_connection_create_mach_service(const char *name,
 {
 	struct conn *c = conn_new(flags & LISTENER_FLAG ? LISTENER_NAMED : CLIENT_NAMED, name, target);
 	c->flags = flags;
+	c->legacy = true;
 	return OBJ(c);
 }
 // libxpc: __xpc_connection_create_internal_listener: the listener of an XPC service (name = the identifier of the service); xpc_main and xpc_handle_service
-// activate it, it checks in with launchd as a listener of type 6
+// activate it (xpc_connection_activate_internal), it checks in with launchd as a listener of type 6
 xpc_connection_t xpc_connection_create_internal_listener(const char *name, dispatch_queue_t target)
 {
 	struct conn *c = conn_new(LISTENER_NAMED, name, target);
 	c->flags = LISTENER_FLAG;
 	c->svc_listener = true;
+	c->internal = true;
+	return OBJ(c);
+}
+XPC_EXPORT xpc_connection_t _xpc_connection_create_internal_listener(const char *name, dispatch_queue_t target) { return xpc_connection_create_internal_listener(name, target); }
+// libxpc: xpc_connection_create_listener (xpc_listener_create makes its connection with it): a named listener, as xpc_connection_create_mach_service(.., LISTENER)
+// without the "legacy" mark (measured: the same description, the same failure of the check-in; the mark only decides whether the domain is uncorked first)
+XPC_EXPORT xpc_connection_t xpc_connection_create_listener(const char *name, dispatch_queue_t target)
+{
+	struct conn *c = conn_new(LISTENER_NAMED, name, target);
+	c->flags = LISTENER_FLAG;
 	return OBJ(c);
 }
 XPC_EXPORT xpc_connection_t xpc_connection_create_from_endpoint(xpc_endpoint_t e)
@@ -453,11 +474,26 @@ XPC_EXPORT void xpc_connection_set_event_handler(xpc_connection_t x, xpc_handler
 	pthread_mutex_unlock(&c->lock);
 	if (old) Block_release(old);
 }
+// libxpc: __xpc_connection_set_event_handler_f: the handler is a function; set after the activation it is still set, then API misuse (measured)
+XPC_EXPORT void _xpc_connection_set_event_handler_f(xpc_connection_t x, void (*f)(xpc_object_t))
+{
+	struct conn *c = C(x);
+	if (!x || x->isa != XT(connection)) return;
+	xpc_handler_t nh = Block_copy(^(xpc_object_t e) { f(e); });
+	pthread_mutex_lock(&c->lock);
+	xpc_handler_t old = c->handler;
+	bool activated = c->activated;
+	c->handler = nh;
+	pthread_mutex_unlock(&c->lock);
+	if (old) Block_release(old);
+	if (activated) xpc_api_misuse("_xpc_connection_set_event_handler_f called after connection activation");
+}
 XPC_EXPORT void xpc_connection_set_target_queue(xpc_connection_t x, dispatch_queue_t target)
 {
 	dispatch_set_target_queue(C(x)->q, target ? target : dispatch_get_global_queue(0, 0));
 }
-XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
+// the activation of the library's own connections (libxpc: __xpc_connection_activate_internal_listener)
+void xpc_connection_activate_internal(xpc_connection_t x)
 {
 	struct conn *c = C(x);
 	pthread_mutex_lock(&c->lock);
@@ -466,7 +502,11 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 	bool failed = false;
 	if (!c->cancelled) {
 		if (c->kind == LISTENER_NAMED) {
-			if (!c->recv && (c->svc_listener ? xpc_launchd_checkin_service(c->name, &c->recv) : xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel))) failed = true;	// (a sealed listener checked in already)
+			int ce = c->recv ? 0 : c->svc_listener ? xpc_launchd_checkin_service(c->name, &c->recv) : xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel);	// (a sealed listener checked in already)
+			if (ce) {
+				failed = true;
+				if (!c->reason) asprintf(&c->reason, "Connection init failed at listener activation with error %d - %s", ce, xpc_strerror(ce));
+			}
 			else listen_locked(c);
 		} else if (c->kind == LISTENER_ANON) {
 			listen_locked(c);
@@ -479,16 +519,31 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 	if (failed) invalidate(c);
 	dispatch_resume(c->sendq);
 }
+// libxpc: the public calls refuse a connection of the library's own life cycle ("activate is not allowed on this connection.")
+static void not_allowed(struct conn *c, const char *call)
+{
+	if (!c->internal) return;
+	char buf[64];
+	snprintf(buf, sizeof buf, "%s is not allowed on this connection.", call);
+	xpc_api_misuse(buf);
+}
+XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
+{
+	not_allowed(C(x), "activate");
+	xpc_connection_activate_internal(x);
+}
 XPC_EXPORT void xpc_connection_resume(xpc_connection_t x)
 {
 	struct conn *c = C(x);
-	if (!c->activated) xpc_connection_activate(x);
+	not_allowed(c, "resume");
+	if (!c->activated) xpc_connection_activate_internal(x);
 	else dispatch_resume(c->q);
 }
-XPC_EXPORT void xpc_connection_suspend(xpc_connection_t x) { dispatch_suspend(C(x)->q); }
+XPC_EXPORT void xpc_connection_suspend(xpc_connection_t x) { not_allowed(C(x), "suspend"); dispatch_suspend(C(x)->q); }
 XPC_EXPORT void xpc_connection_cancel(xpc_connection_t x)
 {
 	struct conn *c = C(x);
+	not_allowed(c, "cancel");
 	pthread_mutex_lock(&c->lock);
 	if (!c->reason && !c->invalid_told) c->reason = strdup("xpc_connection_cancel()");
 	pthread_mutex_unlock(&c->lock);
@@ -815,8 +870,18 @@ XPC_EXPORT void xpc_connection_set_event_channel(xpc_connection_t x, uint64_t ch
 	C(x)->channel_token = channel;
 }
 XPC_EXPORT void xpc_connection_set_finalizer_f(xpc_connection_t c, void (*f)(void *)) { C(c)->finalizer = f; }
-XPC_EXPORT void xpc_connection_set_target_uid(xpc_connection_t c, uid_t uid) { C(c)->target_uid = uid; }
-XPC_EXPORT void xpc_connection_set_legacy(xpc_connection_t c) { (void)c; }	// legacy connections are the only kind here
+XPC_EXPORT void xpc_connection_set_target_uid(xpc_connection_t x, uid_t uid)
+{
+	struct conn *c = C(x);
+	if (!c->legacy) xpc_api_misuse("Attempt to set target UID on a non-MachService connection.");
+	if (c->activated) xpc_api_misuse("Attempt to set target UID on a live connection.");
+	c->target_uid = uid;
+}
+XPC_EXPORT void xpc_connection_set_legacy(xpc_connection_t x)
+{
+	if (C(x)->activated) xpc_api_misuse("Attempt to set non-bundled on a live connection.");
+	C(x)->legacy = true;
+}
 
 /* ---- the answer to a received message ---- */
 XPC_EXPORT xpc_object_t xpc_dictionary_create_reply(xpc_object_t m)
