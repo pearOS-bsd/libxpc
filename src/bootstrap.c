@@ -27,6 +27,7 @@ extern mach_port_t bootstrap_port;
 // send right of SERVER.  A pipe made from a port (xpc_pipe_create_from_port: launchd's, the bootstrap port) has no such step and sends to the port itself.
 // Without the handshake the daemons that listen with xpc_connection (containermanagerd, opendirectoryd...) drop the request (measured on macOS 26.7.2).
 struct pipe { XPC_HEADER; mach_port_t port; uint64_t flags; mach_port_t server, client; int checkin; pthread_mutex_t lock; };
+int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply);
 static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags, const unsigned char *instance);
 
 static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_object_t *reply)
@@ -441,4 +442,74 @@ XPC_EXPORT void *vproc_swap_integer(void *vproc, int key, const int64_t *in, int
 	void *r = v ? NULL : (void *)vproc_swap_string;
 	if (reply) xpc_release(reply);
 	return r;
+}
+
+/* ---- launchd routines used by other files: a routine of launchd's bootstrap port; 0 or launchd's error, *reply is the answer on success ---- */
+int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply) { return event_routine(number, d, reply); }
+
+/* ---- endpoints made by the name of a bootstrap service (libxpc: __xpc_endpoint_create_bs, _xpc_look_up_endpoint, decompiled; measured in test/bs_names_test.c) ----
+   a look-up (routine 0x324) of {type, handle, lookup-handle 0, flags, name, [instance]}; the answer's port is the endpoint's, its "non-launching" says which
+   kind (*kind: 2 launching, 3 non-launching, the value that xpc_connection_set_bs_type takes) */
+extern bool xpc_dictionary_get_bool(xpc_object_t d, const char *key);
+extern const unsigned char *xpc_dictionary_get_uuid(xpc_object_t d, const char *key);
+static xpc_object_t endpoint_bs(const char *name, uint64_t type, uint64_t handle, const unsigned char *instance, uint64_t flags, uint8_t *kind)
+{
+	*kind = 0;
+	flags |= (instance ? 0x20 : 0) | 0x200;
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "type", type);
+	xpc_dictionary_set_uint64(d, "handle", handle);
+	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
+	xpc_dictionary_set_uint64(d, "flags", flags);
+	xpc_dictionary_set_string(d, "name", name);
+	if (flags & 0x24) xpc_dictionary_set_uuid(d, "instance", instance);
+	int err = event_routine(ROUTINE_ENDPOINT_LOOKUP, d, &reply);
+	xpc_release(d);
+	if (err) return NULL;	// 1, 3, 124, 156, 159 are quiet in Apple's; the others are logged by os_assumes, which has no output here
+	mach_port_t port = MACH_PORT_NULL;
+	bool nonlaunching = xpc_dictionary_get_bool(reply, "non-launching");
+	if (port_answer_key(reply, "port", XT(mach_send), &port)) { xpc_release(reply); return NULL; }
+	xpc_release(reply);
+	struct xpc_port_s *e = xpc_alloc(XT(endpoint), sizeof *e);
+	e->port = port;
+	*kind = nonlaunching ? 3 : 2;
+	return (xpc_object_t)e;
+}
+XPC_EXPORT xpc_object_t xpc_endpoint_create_bs_named(const char *name, int privileged, uint8_t *kind)
+{
+	return endpoint_bs(name, privileged ? 1 : 7, 0, NULL, (uint64_t)privileged * 8, kind);
+}
+XPC_EXPORT xpc_object_t xpc_endpoint_create_bs_named_user(const char *name, uid_t uid, uint8_t *kind)
+{
+	return endpoint_bs(name, 2, uid, NULL, 0, kind);
+}
+XPC_EXPORT xpc_object_t xpc_endpoint_create_bs_service(const char *name, const unsigned char *instance, uint8_t *kind)
+{
+	return endpoint_bs(name, 5, (uint64_t)getpid(), instance, 0, kind);
+}
+// the job handle of the job that the endpoint belongs to: launchd routine 0x3f4 of the job interface, {endpoint} -> {job-handle}
+XPC_EXPORT bool xpc_endpoint_get_bs_job_handle(xpc_object_t endpoint, unsigned char *uuid)
+{
+	mach_port_t p = ((struct xpc_port_s *)endpoint)->port;
+	if (p == MACH_PORT_NULL || p == MACH_PORT_DEAD) return false;
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_mach_send(d, "endpoint", p);
+	int err = event_routine(0x3f4, d, &reply);
+	xpc_release(d);
+	if (err) return false;
+	const unsigned char *u = xpc_dictionary_get_uuid(reply, "job-handle");
+	if (u) memcpy(uuid, u, 16);
+	xpc_release(reply);
+	return u != NULL;
+}
+
+// the process asks launchd to check it in as the extension it is (UIKit apps: libxpc _launch_extension_check_in_live_4UIKit): service routine 0x2cc, {type 5, handle pid, self}
+XPC_EXPORT void launch_extension_check_in_live_4UIKit(void)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "type", 5);
+	xpc_dictionary_set_uint64(d, "handle", (uint64_t)getpid());
+	xpc_dictionary_set_value(d, "self", xpc_bool_create(true));
+	if (!event_routine(0x2cc, d, &reply) && reply) xpc_release(reply);
+	xpc_release(d);
 }

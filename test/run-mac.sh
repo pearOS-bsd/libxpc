@@ -50,6 +50,12 @@ $T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_test > $T/bs.ours 2> $T/bs.ours.err; o=$?
 report "bs_test" $T/bs.apple $T/bs.ours $o
 
+# xpc_endpoint_create_bs_*, xpc_connection_set/get_bs_type, seal, set_logging, kill ... (names that were stubs)
+clang -w -O0 $D/bs_names_test.c -o $T/bs_names_test || exit 1
+$T/bs_names_test > $T/bsn.apple 2> $T/bsn.apple.err; a=$?
+DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_names_test > $T/bsn.ours 2> $T/bsn.ours.err; o=$?
+report "bs_names_test" $T/bsn.apple $T/bsn.ours $o
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

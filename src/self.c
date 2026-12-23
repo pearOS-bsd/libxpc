@@ -123,3 +123,6 @@ XPC_EXPORT bool _availability_version_check(uint32_t count, const build_version_
 		if (v[i].platform == 1 /* macOS */) return current >= v[i].version;
 	return false;
 }
+
+// libxpc: a bare ret
+XPC_EXPORT void _xpc_runtime_process_has_entered_sandbox(void) {}

@@ -3,6 +3,7 @@
 // first (the server receives the client's messages on it) and a send right of the second (where the client receives).  A message that wants an
 // answer carries a send-once right; the answer goes there with id 0x20000000.  The death of the peer is seen as a dead name of our send right.
 #include "internal.h"
+#include <syslog.h>
 #include <Block.h>
 #include <errno.h>
 #ifndef MACH_NOTIFY_DEAD_NAME
@@ -44,6 +45,8 @@ struct conn {
 	uint64_t lookup_flags;		// what the connection tells launchd when it looks the service up
 	unsigned char instance[16];
 	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
+	uint8_t bs_type;		// xpc_connection_set_bs_type: 0 none, 1 TBD, 2 launching endpoint, 3 non-launching endpoint
+	bool no_logging;		// __xpc_connection_set_logging(c, false)
 	char *reason;			// why the connection became invalid (xpc_connection_copy_invalidation_reason)
 };
 #define C(x) ((struct conn *)(x))
@@ -365,7 +368,7 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 	bool failed = false;
 	if (!c->cancelled) {
 		if (c->kind == LISTENER_NAMED) {
-			if (xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel)) failed = true;
+			if (!c->recv && xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel)) failed = true;	// (a sealed listener checked in already)
 			else listen_locked(c);
 		} else if (c->kind == LISTENER_ANON) {
 			listen_locked(c);
@@ -689,4 +692,58 @@ XPC_EXPORT void xpc_dictionary_get_audit_token(xpc_object_t m, audit_token_t *t)
 {
 	memset(t, 0, sizeof *t);
 	if (m && m->isa == XT(dictionary) && ((struct xpc_dict_s *)m)->has_token) *t = ((struct xpc_dict_s *)m)->token;
+}
+
+/* ---- bootstrap type, logging, kill (libxpc, decompiled; measured in test/bs_names_test.c) ---- */
+#define REQUIRE_CONN(x) do { if (!(x) || (x)->isa != XT(connection)) xpc_api_misuse("Given object not of required type."); } while (0)
+// 0 none, 1 TBD (named connections only), 2 and 3 specific (a connection from an endpoint or an anonymous listener only)
+XPC_EXPORT void xpc_connection_set_bs_type(xpc_connection_t x, int type)
+{
+	REQUIRE_CONN(x);
+	struct conn *c = C(x);
+	if (c->activated) xpc_api_misuse("Attempt to change the bs_managed propertyon a live connection.");
+	bool unnamed = c->kind == CLIENT_ENDPOINT || c->kind == LISTENER_ANON;
+	if (unnamed && (type & 0xff) == 1) xpc_api_misuse("Cannot set TBD when from endpoint or anon.");
+	if (!unnamed && ((type & 0xfe) == 2)) xpc_api_misuse("Cannot set specific when not from endpoint.");
+	c->bs_type = (uint8_t)(type & 3);
+}
+XPC_EXPORT int xpc_connection_get_bs_type(xpc_connection_t x)
+{
+	REQUIRE_CONN(x);
+	return C(x)->bs_type;
+}
+XPC_EXPORT void __xpc_connection_set_logging(xpc_connection_t x, bool on)
+{
+	REQUIRE_CONN(x);
+	C(x)->no_logging = !on;
+}
+// A listener is made ready (libxpc: __xpc_connection_activate_if_needed(c, 0, 1), "readying"): it has its receive right, and its endpoint is handed out, but it
+// does not receive before xpc_connection_activate (measured: a message sent through the endpoint is answered only after the activation).
+XPC_EXPORT xpc_object_t xpc_connection_bs_seal_listener(xpc_connection_t x)
+{
+	REQUIRE_CONN(x);
+	struct conn *c = C(x);
+	if (c->kind != LISTENER_ANON && c->kind != LISTENER_NAMED) xpc_api_misuse("Sealing is only possible for listeners.");
+	pthread_mutex_lock(&c->lock);
+	bool failed = c->kind == LISTENER_NAMED && !c->recv && xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel);
+	pthread_mutex_unlock(&c->lock);
+	return failed ? NULL : xpc_endpoint_create(x);
+}
+// launchd routine 0x32c of the domain: {type 5, handle pid, name = label of the connection's queue, signal}; failures other than ESRCH and ENOENT... are logged
+XPC_EXPORT void xpc_connection_kill(xpc_connection_t x, int sig)
+{
+	REQUIRE_CONN(x);
+	struct conn *c = C(x);
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	const char *label = c->name;
+	xpc_dictionary_set_uint64(d, "type", 5);
+	xpc_dictionary_set_uint64(d, "handle", (uint64_t)getpid());
+	xpc_dictionary_set_string(d, "name", label ? label : "");
+	xpc_dictionary_set_int64(d, "signal", sig);
+	int err = xpc_launchd_routine(0x32c, d, &reply);
+	if (err) {
+		if (err != 3 && err != 0x25)
+			syslog(LOG_ERR, "Could not signal service %s: %d: %s", label ? label : "(null)", err, xpc_strerror(err));
+	} else if (reply) xpc_release(reply);
+	xpc_release(d);
 }
