@@ -3,24 +3,23 @@
 `/usr/lib/system/libxpc.dylib` of pearOS, written from the public headers and from the behaviour of Apple's library (no code of
 Apple's, which is closed).  It speaks Apple's wire protocol (`docs/WIRE.md`): Apple's clients talk to our servers and ours to Apple's.
 
-## Status (2026-12-20, round 2)
-**Real: 366 of the 800 names** that Apple's library exports (197 on 2026-12-15, 249 after round 1; 82 of them are string constants, about 30 are class and
-type symbols); **87 of the 87** that our own programs import; of the 464 names of the xpc, launch, vproc, bootstrap and os_transaction families that the images
-of the macOS 26.7.2 cache import, 300 are real (211 before the two rounds), and the import references that still hit a stub went from 1410 to 836.
+## Status (2026-12-23, round 4: real programs run on it)
+**Real: 455 of the 800 names** that Apple's library exports (366 after round 3; 82 of them are string constants, about 30 are class and type symbols); the 345 stubs are
+listed in `stubs.txt` of the build.  Of the 14,293 (image, imported name) pairs of macOS 26.7.2's cache that name an export of Apple's libxpc, the ones on a stub went from
+1073 (212 names) to 407 (137 names).  Finder, Dock, cfprefsd, SystemUIServer, TextEdit, Calculator, System Settings and Quick Look thumbnails run on it per process on the
+Mac VM, and a chain of d's daemons plus a client runs on it under darwinator (`test/darwinator-chain.sh`); `docs/development/LIBXPC.md` (pearOS-bsd/docs) has the evidence and
+what is not verified.
 
-Implemented: values (null, bool, int64, uint64, double, date, data, string, uuid, fd, shmem, mach send, array, dictionary), copy, equality, hash, descriptions (full,
-short, clean, debug); wire format; connections (named, anonymous, endpoint, listener, replies, barrier, cancel, errors, peer identity, notifications, instance,
-one-shot instance, non-launching, privileged, invalidation reason); `xpc_pipe_*`; `bootstrap_*` (look_up, check_in, check_in2, register, register2, look_up_per_user,
-get_root, create_service, create_server, the ones launchd refuses); `vproc_*` (swap, transaction, standby); property lists (XML, binary); entitlements; main bundle;
-`_availability_version_check`; transactions and `os_transaction`; event streams (`xpc_set_event_stream_handler`, `xpc_set_event`, `xpc_copy_event`); `xpc_strerror`;
-`launch_data_*`; the string constants (`XPC_ACTIVITY_*`, coalition and event keys).  Reply ports are made with reply-port semantics (launchd kills a sender without them).
+Put in place of Apple's: `DYLD_LIBRARY_PATH=dir` (dir holds our `libxpc.dylib`).  On pearOS dyld 1387 only accepts it when AMFI allows 0x200: darwinator
+`kern.darwinator.amfi_dyld_extra=0x200` (branch `feat/xpc-replace`, not merged).
 
-Not implemented: `xpc_activity_*` (the scheduler is `dasd`; see docs), `xpc_main` and XPC services (`_xpc_service_routine` 0x2c7/0x2cb/0x2ce, not captured),
-sessions, listeners (`xpc_listener_*`), rich errors, `launch_msg`, `xpc_connection_kill`, `xpc_copy_bootstrap`, `xpc_dictionary_handoff_reply`, event publishers,
-peer code-signing requirements; the rest of the stubs are listed in `stubs.txt` of the build.
+Implemented: values; wire format; connections (named, anonymous, endpoint, listener, replies, cancel, errors, peer identity, instance, bs types, seal, kill); sessions and
+listeners (`xpc_session_*`, `xpc_listener_*`), rich errors, peer requirements; `xpc_pipe_*` (a pipe made by name greets the service with `w00t` as Apple's); `bootstrap_*`
+(check_in2 and 3 included); `vproc_*`; activities (`xpc_activity_*`, the scheduler is outside the process: UserEventAgent and dasd); `xpc_track_activity`; bundles;
+property lists; entitlements and their data; transactions; event streams; `launch_data_*`; the string constants.
 
-Known difference: libinfo's requests to Apple's opendirectoryd get no answer with our library (`id` shows no names, `dscacheutil` finds no
-user), and `launchctl list` needs `_xpc_pipe_interface_routine`; see `docs/LIBXPC.md` in pearOS-bsd/docs.  A dozen other Apple tools print the same.
+Not implemented: `xpc_main` and XPC services, `xpc_event_publisher_*`, `xpc_add_bundle`, `xpc_activity_run/list/debug`, the `XPC_ACTIVITY_INTERVAL_*` values, `launch_msg`,
+`xpc_copy_bootstrap`; `xpc_dictionary_handoff_reply` dispatches the handler only (no priority hand-off).
 
 ## Build
     sh tools/build.sh OUT                # macOS, public SDK
