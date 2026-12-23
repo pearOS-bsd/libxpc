@@ -31,7 +31,7 @@ typedef struct xpc_obj *xpc_pipe_t;
 	X(data, 0x8000) X(string, 0x9000) X(uuid, 0xa000) X(fd, 0xb000) X(shmem, 0xc000) X(mach_send, 0xd000) X(array, 0xe000) \
 	X(dictionary, 0xf000) X(error, 0x10000) X(connection, 0x11000) X(endpoint, 0x12000) X(serializer, 0x13000) X(pipe, 0x14000) \
 	X(mach_recv, 0x15000) X(bundle, 0x16000) X(service, 0x17000) X(service_instance, 0x18000) X(activity, 0x19000) X(file_transfer, 0x1a000) \
-	X(transaction, 0)
+	X(transaction, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
 
 struct objc_class;
 #define DECLCLS(n, id) extern struct objc_class OBJC_CLASS_$_OS_xpc_##n;
@@ -44,6 +44,7 @@ XPC_CLASSES(DECLCLS)
 #define XPC_GLOBAL_REFCNT 0x7fffffff
 
 struct xpc_obj { XPC_HEADER; };
+struct xpc_rich_error_s { XPC_HEADER; bool can_retry; size_t len; char *s; };	// libxpc: _xpc_rich_error_create_no_copy
 struct xpc_bool_s { XPC_HEADER; bool v; };
 struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; };	// int64, uint64, double, date, pointer
 struct xpc_data_s { XPC_HEADER; void *p; size_t len; };
@@ -103,6 +104,7 @@ void array_put_owned(struct xpc_array_s *a, xpc_object_t v);
 // errors (global dictionaries)
 extern struct xpc_dict_s _xpc_error_connection_invalid, _xpc_error_connection_interrupted, _xpc_error_termination_imminent;
 extern const char *const _xpc_error_key_description;
+extern struct xpc_dict_s _xpc_error_peer_code_signing_requirement;
 
 // serial.c
 #define XPC_WIRE_MAGIC 0x40585043u	// "CPX@"
@@ -117,6 +119,18 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 
 // connection.c
 void xpc_connection_cancel(xpc_connection_t c);
+// sessions (session.c) use the connection code: these are the members that Apple's libxpc has as _xpc_connection_*
+bool xpc_connection_is_invalid(xpc_connection_t c);
+bool xpc_connection_activate_checked(xpc_connection_t c);	// activate; a client that cannot reach its service is invalid on return
+xpc_connection_t xpc_connection_extract(xpc_connection_t c, bool *is_peer);
+const char *xpc_connection_pretty_name(xpc_connection_t c);
+void xpc_connection_set_peer_requirement(xpc_connection_t c, xpc_object_t requirement);
+bool xpc_connection_has_peer_requirement(xpc_connection_t c);
+xpc_object_t xpc_entitlements_for_token(audit_token_t *token);	// self.c: NULL when the process has none
+// session.c: peer requirements
+bool xpc_peer_requirement_match_token(xpc_object_t requirement, audit_token_t *token, char **why);
+void xpc_session_dispose(xpc_object_t o);
+xpc_object_t xpc_rich_error_create(const char *description, bool can_retry);
 void xpc_connection_dispose(xpc_connection_t c);
 kern_return_t xpc_send_handshake(mach_port_t service, mach_port_t server, mach_port_t client);
 mach_port_t xpc_new_receive_port(void);

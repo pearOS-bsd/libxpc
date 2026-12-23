@@ -100,6 +100,10 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 		add(b, " { name = %u, right = send, urefs = %u }", p, urefs);
 	} else if (t == XT(connection)) {
 		add(b, " { connection = %p }", o);
+	} else if (t == XT(rich_error)) {
+		// measured: the whole text is this one (_xpc_rich_error_desc), without the "<type: address>" head
+		b->n = 0;
+		add(b, "Can Retry: %d. Description:\"%s\"", ((struct xpc_rich_error_s *)o)->can_retry, ((struct xpc_rich_error_s *)o)->s);
 	}
 }
 XPC_EXPORT char *xpc_copy_description(xpc_object_t o)

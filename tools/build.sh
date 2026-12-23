@@ -25,7 +25,7 @@ $CC --target=x86_64-apple-macosx14.0 -c $B/stubs.s -o $B/stubs.o
 
 # the type pointers are the class objects
 ALIAS="-alias _OBJC_CLASS_\$_OS_xpc_object __xpc_type_base"
-for n in null bool int64 uint64 double pointer date data string uuid fd shmem mach_send array dictionary error connection endpoint serializer pipe mach_recv bundle service service_instance activity file_transfer; do
+for n in null bool int64 uint64 double pointer date data string uuid fd shmem mach_send array dictionary error connection endpoint serializer pipe mach_recv bundle service service_instance activity file_transfer rich_error session; do
 	ALIAS="$ALIAS -alias _OBJC_CLASS_\$_OS_xpc_$n __xpc_type_$n"
 done
 VER="-compatibility_version 1 -current_version 3102.160.5"
