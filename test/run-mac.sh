@@ -110,6 +110,16 @@ DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/peer_test > $T/peer.ours 2> $T/peer
 report "peer_test" $T/peer.apple $T/peer.ours $o
 grep "not implemented" $T/peer.ours.err | sort | uniq -c
 
+# xpc_copy_entitlements_data_for_token: unsigned and signed ad hoc with an entitlement
+clang -w -O0 $D/entitlement_data_test.c -o $T/entdata || exit 1
+printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>org.pearos.test</key><true/></dict></plist>' > $T/ent.plist
+for v in plain signed; do
+	[ $v = signed ] && codesign -f -s - --entitlements $T/ent.plist $T/entdata
+	$T/entdata > $T/entd.$v.apple 2> /dev/null; a=$?
+	DYLD_LIBRARY_PATH=$T/lib $T/entdata > $T/entd.$v.ours 2> /dev/null; o=$?
+	report "entitlement_data_test ($v)" $T/entd.$v.apple $T/entd.$v.ours $o
+done
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

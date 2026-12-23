@@ -22,6 +22,7 @@ struct pending {
 	mach_port_t port;
 	dispatch_source_t source;
 	xpc_handler_t handler;
+	dispatch_queue_t rq;	// the queue of the reply handler (not retained: the source holds it until its cancel handler)
 };
 struct conn {
 	XPC_HEADER;
@@ -586,6 +587,19 @@ static bool unlink_pending(struct conn *c, struct pending *p)
 	pthread_mutex_unlock(&c->lock);
 	return found;
 }
+// the reply handler of a pending reply, as a block of its queue; takes the reference of the value
+static void deliver_reply(struct pending *p, xpc_object_t value)
+{
+	xpc_handler_t h = Block_copy(p->handler);
+	dispatch_queue_t q = p->rq;
+	dispatch_retain(q);
+	dispatch_async(q, ^{
+		h(value);
+		xpc_release(value);
+		Block_release(h);
+		dispatch_release(q);
+	});
+}
 static void fail_pending(struct conn *c, xpc_object_t error)
 {
 	for (;;) {
@@ -595,7 +609,7 @@ static void fail_pending(struct conn *c, xpc_object_t error)
 		pthread_mutex_unlock(&c->lock);
 		if (!p) return;
 		dispatch_source_t s = p->source;
-		dispatch_async(c->q, ^{ p->handler(error); });
+		deliver_reply(p, xpc_retain(error));
 		dispatch_source_cancel(s);
 	}
 }
@@ -624,14 +638,16 @@ XPC_EXPORT void xpc_connection_send_message_with_reply(xpc_connection_t x, xpc_o
 		struct pending *p = calloc(1, sizeof *p);
 		p->port = port;
 		p->handler = handler;
+		p->rq = rq;
 		p->source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, rq);
 		dispatch_source_set_event_handler(p->source, ^{
 			struct xpc_received r;
 			if (xpc_recv(port, MACH_RCV_TIMEOUT, 0, &r)) return;
 			if (unlink_pending(c, p)) {
 				xpc_object_t a = answer_of(c, &r);
-				p->handler(a);
-				xpc_release(a);
+				// the handler runs as a block of the queue, not inside the event handler of the source: BoardServices asserts
+				// dispatch_assert_queue_barrier(queue) in a reply handler (SystemUIServer died on it)
+				deliver_reply(p, a);
 				dispatch_source_cancel(p->source);
 			} else if (r.msg) {
 				xpc_release(r.msg);

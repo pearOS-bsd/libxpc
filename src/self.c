@@ -29,6 +29,32 @@ static xpc_object_t entitlements(pid_t pid, audit_token_t *token)
 	if (d && xpc_get_type(d) != XT(dictionary)) { xpc_release(d); d = NULL; }
 	return d;
 }
+// the entitlements of a peer as the data of its blob (libxpc: __xpc_copy_entitlements_data with csops op 7 and a 0x408 byte buffer, asked again with the size that
+// the kernel reports when that was too small); the 8 bytes of the blob header (magic and length, big endian) are cut off.  NULL when there are none.
+XPC_EXPORT xpc_object_t xpc_copy_entitlements_data_for_token(audit_token_t *token)
+{
+	pid_t pid = (pid_t)token->val[5];
+	size_t n = 0x408;
+	for (int again = 0; again < 2; again++) {
+		uint8_t *b = calloc(1, n);
+		int r = csops_audittoken(pid, CS_OPS_ENTITLEMENTS_BLOB, b, n, token);
+		if (r && errno == ERANGE && !again) {
+			size_t len = (size_t)b[4] << 24 | (size_t)b[5] << 16 | (size_t)b[6] << 8 | b[7];
+			free(b);
+			if (len <= 8 || len > 16u * 1024 * 1024) return NULL;
+			n = len;
+			continue;
+		}
+		xpc_object_t d = NULL;
+		if (!r) {
+			size_t len = (size_t)b[4] << 24 | (size_t)b[5] << 16 | (size_t)b[6] << 8 | b[7];
+			if (len > 8 && len <= n && (b[0] | b[1] | b[2] | b[3])) d = xpc_data_create(b + 8, len - 8);
+		}
+		free(b);
+		return d;
+	}
+	return NULL;
+}
 static xpc_object_t one_entitlement(xpc_object_t d, const char *name)
 {
 	if (d && !name) return d;	// no name: all of them (Apple's: the dictionary itself; BiomeFoundation asks so and crashed on a NULL key)
