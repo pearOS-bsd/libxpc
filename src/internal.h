@@ -64,7 +64,7 @@ struct xpc_rich_error_s { XPC_HEADER; bool can_retry; size_t len; char *s; };	//
 struct xpc_bool_s { XPC_HEADER; bool v; };
 struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; bool absolute; };	// absolute: a date that is seconds since 2001 (a double)	// int64, uint64, double, date, pointer
 struct xpc_data_s { XPC_HEADER; void *p; size_t len; size_t set_len; bool is_set; };
-struct xpc_string_s { XPC_HEADER; char *s; size_t len; bool borrowed; };	// borrowed: xpc_string_create_no_copy
+struct xpc_string_s { XPC_HEADER; char *s; size_t len; bool borrowed; struct xpc_cache_s *cache; };	// borrowed: xpc_string_create_no_copy
 struct xpc_uuid_s { XPC_HEADER; unsigned char u[16]; };
 struct xpc_port_s { XPC_HEADER; mach_port_t port; };					// fd (a fileport), mach_send, mach_recv, endpoint
 struct xpc_shmem_s { XPC_HEADER; mach_port_t port; uint64_t size; void *region; };
@@ -80,6 +80,9 @@ struct xpc_dict_s {
 	audit_token_t token; bool has_token;
 };
 
+struct xpc_cache_s;
+void xpc_string_cache_forget(struct xpc_string_s *s);
+void xpc_string_cache_dispose(xpc_object_t o);	// strcache.c: a cached string is going away
 // object.m
 void *xpc_alloc(xpc_type_t cls, size_t size);
 void xpc_dispose_contents(xpc_object_t o);

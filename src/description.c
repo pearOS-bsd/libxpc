@@ -75,7 +75,7 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 		add(b, " %s (approx)", str);
 	} else if (t == XT(string)) {
 		struct xpc_string_s *s = (void *)o;
-		add(b, " { string cache = 0x0, length = %zu, contents = \"%s\" }", s->len, s->s);
+		add(b, " { string cache = %p, length = %zu, contents = \"%s\" }", (void *)s->cache, s->len, s->s);
 	} else if (t == XT(data)) {
 		struct xpc_data_s *d = (void *)o;
 		add(b, ": { length = %zu bytes, contents = 0x", d->len);
