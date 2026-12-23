@@ -296,4 +296,14 @@ clang -w -O0 -fblocks $D/transfer_test.c -o $T/transfer_test || rc=1
 $T/transfer_test > $T/transfer.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/transfer_test > $T/transfer.ours 2> /dev/null; o=$?
 report "transfer_test" $T/transfer.apple $T/transfer.ours $o
+# xpc_traverse_serialized_data: the events of the walk over bytes of Apple's serialization, the answers of the handler, damaged bytes
+clang -w -O0 $D/traverse_test.c -o $T/traverse_test || rc=1
+$T/traverse_test > $T/traverse.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/traverse_test > $T/traverse.ours 2> /dev/null; o=$?
+report "traverse_test" $T/traverse.apple $T/traverse.ours $o
+# __xpc_vtables: the table of the types (ids, names, which operations, sizes) and what copy, equal and hash through it give
+clang -w -O0 $D/vtables_test.c -o $T/vtables_test || rc=1
+$T/vtables_test > $T/vtables.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/vtables_test > $T/vtables.ours 2> /dev/null; o=$?
+report "vtables_test" $T/vtables.apple $T/vtables.ours $o
 exit $rc
