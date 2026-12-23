@@ -28,6 +28,8 @@ extern int launch_service_instance_create(const char *, const unsigned char *);
 extern xpc_object_t launch_copy_busy_extension_instances(const char **, size_t);
 extern int launch_get_system_service_enabled(const char *, bool *, bool *);
 extern char *xpc_copy_clean_description(xpc_object_t);
+extern bool xpc_connection_is_extension(xpc_connection_t);
+extern xpc_object_t launch_copy_extension_properties(xpc_connection_t);
 
 static const char *tn(xpc_object_t o) { return o ? xpc_type_get_name(xpc_get_type(o)) : "NULL"; }
 int main(void)
@@ -57,5 +59,11 @@ int main(void)
 	printf("service_instance_create %d\n", launch_service_instance_create("org.pearos.no.such.service", u));
 	const char *names[] = { "org.pearos.no.such.service" };
 	r = launch_copy_busy_extension_instances(names, 1); printf("busy instances: %s\n", tn(r));
+	xpc_connection_t c = xpc_connection_create_mach_service("com.apple.cfprefsd.daemon", dispatch_get_global_queue(0, 0), 0);
+	xpc_connection_set_event_handler(c, ^(xpc_object_t e) {});
+	xpc_connection_resume(c);
+	xpc_object_t ping = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_connection_send_message_with_reply_sync(c, ping);
+	printf("is_extension %d, extension properties %s\n", xpc_connection_is_extension(c), tn(launch_copy_extension_properties(c)));
 	return 0;
 }

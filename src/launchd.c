@@ -659,6 +659,39 @@ XPC_EXPORT xpc_object_t xpc_connection_copy_attrs_for_pid(int pid)
 	xpc_release(d);
 	return attrs;
 }
+// the attributes of the peer of a connection (libxpc: __xpc_connection_copy_attrs): by the pid of the peer, or by the service port of a client
+XPC_EXPORT xpc_object_t xpc_connection_copy_attrs_for_connection(xpc_connection_t c)
+{
+	extern int xpc_connection_peer_pid(xpc_connection_t);
+	extern mach_port_t xpc_connection_service_port(xpc_connection_t);
+	int pid = xpc_connection_peer_pid(c);
+	if (pid > 0) return xpc_connection_copy_attrs_for_pid(pid);
+	mach_port_t sp = xpc_connection_service_port(c);
+	if (!MACH_PORT_VALID(sp)) return NULL;
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL, attrs = NULL;
+	xpc_dictionary_set_mach_send(d, "service-port", sp);
+	int err = _xpc_service_routine(0x2c8, d, &reply);
+	if (err == 0) { xpc_object_t v = xpc_dictionary_get_value(reply, "attrs"); if (v) attrs = xpc_retain(v); xpc_release(reply); }
+	else if (err != 0x71) syslog(LOG_ERR, "Could not get attrs using %s for connection %s, pid %d: %d: %s", "bssendp", "", 0, err, xpc_strerror(err));
+	xpc_release(d);
+	return attrs;
+}
+XPC_EXPORT xpc_object_t launch_copy_extension_properties(xpc_connection_t c)
+{
+	xpc_object_t a = xpc_connection_copy_attrs_for_connection(c), r = NULL;
+	if (!a) return NULL;
+	if (xpc_dictionary_get_bool(a, "extension")) r = translate_attrs(a);
+	xpc_release(a);
+	return r;
+}
+XPC_EXPORT bool xpc_connection_is_extension(xpc_connection_t c)
+{
+	xpc_object_t a = xpc_connection_copy_attrs_for_connection(c);
+	if (!a) return false;
+	bool r = xpc_dictionary_get_bool(a, "extension");
+	xpc_release(a);
+	return r;
+}
 XPC_EXPORT xpc_object_t launch_copy_properties_for_pid_4assertiond(int pid)
 {
 	xpc_object_t a = xpc_connection_copy_attrs_for_pid(pid);

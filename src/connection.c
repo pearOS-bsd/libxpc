@@ -1048,3 +1048,6 @@ XPC_EXPORT mach_port_t xpc_endpoint_copy_listener_port_4sim(xpc_endpoint_t e)
 	kern_return_t kr = mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1);
 	return kr == KERN_SUCCESS ? p : MACH_PORT_DEAD;
 }
+
+int xpc_connection_peer_pid(xpc_connection_t x) { struct conn *c = C(x); return c->kind == PEER ? (int)c->token.val[5] : 0; }
+mach_port_t xpc_connection_service_port(xpc_connection_t x) { struct conn *c = C(x); return c->kind == CLIENT_NAMED || c->kind == CLIENT_ENDPOINT ? c->service : MACH_PORT_NULL; }

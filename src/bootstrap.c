@@ -197,8 +197,8 @@ XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t fl
 		mach_port_mod_refs(mach_task_self(), r.ports[0], MACH_PORT_RIGHT_RECEIVE, -1);
 		mach_port_deallocate(mach_task_self(), r.ports[1]);
 	}
-	// measured: Apple's xpc_pipe_receive takes the ids 0x10000000 and 0x40000000 only; a message with a routine number (0x40000005) is a MIG one, for xpc_pipe_try_receive
-	if (!r.msg || r.msg->isa != XT(dictionary) || (r.id != XPC_MSGID && r.id != 0x40000000)) {
+	// measured: Apple's xpc_pipe_receive takes the ids 0x10000000, 0x20000000 (a reply), 0x30000000 and 0x40000000 only; a message with a routine number (0x40000005) is a MIG one, for xpc_pipe_try_receive
+	if (!r.msg || r.msg->isa != XT(dictionary) || (r.id != XPC_MSGID && r.id != XPC_REPLY_MSGID && r.id != 0x30000000 && r.id != 0x40000000)) {
 		if (r.msg) xpc_release(r.msg);
 		if (MACH_PORT_VALID(r.reply)) mach_port_deallocate(mach_task_self(), r.reply);
 		return EIO;
