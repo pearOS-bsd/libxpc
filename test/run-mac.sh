@@ -75,7 +75,9 @@ clang -w -O0 -fblocks $D/session_test.c -o $T/session_test || exit 1
 codesign -f -s - --entitlements $T/session.entitlements $T/session_test || exit 1
 $T/session_test > $T/session.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/session_test > $T/session.ours 2> $T/session.ours.err; o=$?
-report "session_test" $T/session.apple $T/session.ours $o
+# two handlers on different queues print one line each, their order is not fixed (Apple's library differs from run to run as well): compare the sorted lines
+sort -o $T/session.apple $T/session.apple; sort -o $T/session.ours $T/session.ours
+report "session_test (lines sorted)" $T/session.apple $T/session.ours $o
 grep "not implemented" $T/session.ours.err | sort | uniq -c
 
 # xpc_connection_copy_bundle_id, xpc_is_kind_of_xpc_object4NSXPC
