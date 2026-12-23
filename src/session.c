@@ -826,28 +826,70 @@ static bool query_matches(xpc_object_t query, xpc_object_t ents)
 	if (xpc_get_type(v) == XT(string)) return !strcmp(((struct xpc_string_s *)v)->s, ((struct xpc_string_s *)want)->s);
 	return false;
 }
+extern int csops_audittoken(pid_t pid, unsigned int ops, void *useraddr, size_t usersize, audit_token_t *token);
+#define CS_OPS_STATUS 0
+#define CS_OPS_IDENTITY 11
+#define CS_OPS_TEAMID 14
+#define CS_PLATFORM_BINARY 0x04000000
+// what the kernel says of the code signature of a process: the flags, the signing identifier and the team (an empty string when it has none)
+static bool cs_string(audit_token_t *t, unsigned op, char *out, size_t n)
+{
+	char buf[256] = "";
+	out[0] = 0;
+	if (csops_audittoken((pid_t)t->val[5], op, buf, sizeof buf - 1, t)) return false;
+	buf[sizeof buf - 1] = 0;
+	strlcpy(out, buf, n);
+	return true;
+}
+static bool cs_flags(audit_token_t *t, uint32_t *flags) { return csops_audittoken((pid_t)t->val[5], CS_OPS_STATUS, flags, sizeof *flags, t) == 0; }
+
+static bool bool_is(xpc_object_t v, bool want) { return xpc_get_type(v) == XT(bool) && ((struct xpc_bool_s *)v)->v == want; }
+// one key of a requirement against the process of the token
+static bool key_matches(const char *key, xpc_object_t v, audit_token_t *token, xpc_object_t *ents)
+{
+	if (!strcmp(key, "entitlements")) {
+		if (!*ents) *ents = xpc_entitlements_for_token(token);
+		xpc_object_t q = xpc_dictionary_get_value(v, "$query");
+		return q && query_matches(q, *ents);
+	}
+	if (!strcmp(key, "is-init-proc")) return xpc_get_type(v) == XT(bool) && ((struct xpc_bool_s *)v)->v == (token->val[5] == 1);
+	if (!strcmp(key, "signing-identifier")) {
+		char id[256];
+		return xpc_get_type(v) == XT(string) && cs_string(token, CS_OPS_IDENTITY, id, sizeof id) && !strcmp(id, ((struct xpc_string_s *)v)->s);
+	}
+	if (!strcmp(key, "team-identifier-for-current-process")) {
+		audit_token_t self;
+		char mine[64], theirs[64];
+		task_info_t ti = (task_info_t)&self;
+		mach_msg_type_number_t cnt = TASK_AUDIT_TOKEN_COUNT;
+		if (task_info(mach_task_self(), TASK_AUDIT_TOKEN, ti, &cnt)) return false;
+		return bool_is(v, true) && cs_string(&self, CS_OPS_TEAMID, mine, sizeof mine) && cs_string(token, CS_OPS_TEAMID, theirs, sizeof theirs) && mine[0] && !strcmp(mine, theirs);
+	}
+	if (!strcmp(key, "validation-category")) {	// 1: platform binary; 5: signed with a team (the numbers are this library's)
+		uint32_t f = 0;
+		char team[64];
+		struct xpc_array_s *a = (void *)v;
+		if (xpc_get_type(v) != XT(array) || !a->n) return false;
+		int64_t cat = ((struct xpc_num_s *)a->v[0])->v.i;
+		if (cat == 1) return cs_flags(token, &f) && (f & CS_PLATFORM_BINARY);
+		return cs_string(token, CS_OPS_TEAMID, team, sizeof team) && team[0];
+	}
+	return false;	// what needs more of the code signature than the kernel tells is not met
+}
 // true when the process of the token meets the requirement; *why names the key that it does not meet (the caller frees it)
 bool xpc_peer_requirement_match_token(xpc_object_t requirement, audit_token_t *token, char **why)
 {
 	struct peer_req *r = (void *)requirement;
 	if (r->kind != REQ_LWCR) {
-		if (why) *why = strdup("code signing requirement");
-		return false;	// a requirement string needs the code signature of the peer (Security), which is not there
+		// measured with AMFI off: no requirement string is met, not even "identifier" of the peer's own identifier; the text is the one of AMFI
+		if (why) *why = strdup("Requirement not satisfied: Constraint not matched");
+		return false;
 	}
 	xpc_object_t ents = NULL;
 	struct xpc_dict_s *d = (void *)r->lwcr;
 	for (size_t i = 0; i < d->n; i++) {
-		const char *key = d->e[i].key;
-		bool ok = false;
-		if (!strcmp(key, "entitlements")) {
-			if (!ents) ents = xpc_entitlements_for_token(token);
-			xpc_object_t q = xpc_dictionary_get_value(d->e[i].val, "$query");
-			ok = q && query_matches(q, ents);
-		} else if (!strcmp(key, "is-init-proc")) {
-			ok = xpc_get_type(d->e[i].val) == XT(bool) && ((struct xpc_bool_s *)d->e[i].val)->v == (token->val[5] == 1);
-		}
-		if (!ok) {
-			if (why) *why = strdup(key);
+		if (!key_matches(d->e[i].key, d->e[i].val, token, &ents)) {
+			if (why) *why = strdup("Requirement not satisfied: Constraint not matched");
 			if (ents) xpc_release(ents);
 			return false;
 		}
@@ -907,6 +949,14 @@ XPC_EXPORT int xpc_connection_set_peer_lightweight_code_requirement(xpc_connecti
 XPC_EXPORT int xpc_connection_set_peer_code_signing_requirement(xpc_connection_t c, const char *requirement)
 {
 	if (xpc_connection_has_peer_requirement(c)) xpc_api_misuse("xpc_connection_set_peer_code_signing_requirement() must be called no more than once");
+	// Apple's Security parses the text and answers EINVAL for one that is not a requirement; a text with unbalanced parentheses or quotes is what is refused here
+	int depth = 0, quotes = 0;
+	for (const char *p = requirement; p && *p; p++) {
+		if (*p == '"') quotes ^= 1;
+		else if (!quotes && *p == '(') depth++;
+		else if (!quotes && *p == ')' && --depth < 0) break;
+	}
+	if (!requirement || !*requirement || depth || quotes) return 22;
 	return set_made(c, xpc_peer_requirement_create_legacy_code_signing(requirement));
 }
 XPC_EXPORT void xpc_connection_set_target_user_session_uid(xpc_connection_t c, uid_t uid)
