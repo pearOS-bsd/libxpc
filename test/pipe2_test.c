@@ -62,11 +62,11 @@ int main(void)
 	e = _xpc_pipe_interface_routine(p, 0, m, &reply, 0);
 	printf("second: %d answer %s\n", e, reply ? xpc_dictionary_get_string(reply, "answer") : "NULL");
 	m = xpc_dictionary_create(NULL, NULL, 0); xpc_dictionary_set_string(m, "what", "simple 7");
-	printf("simpleroutine: %d\n", _xpc_pipe_interface_simpleroutine(p, 7, m, 0));
+	e = _xpc_pipe_interface_simpleroutine(p, 7, m, 0); usleep(300000); printf("simpleroutine: %d\n", e);
 	m = xpc_dictionary_create(NULL, NULL, 0); xpc_dictionary_set_string(m, "what", "async 8");
-	printf("interface async: %d\n", _xpc_pipe_interface_routine_async(p, 8, m, 0));
+	e = _xpc_pipe_interface_routine_async(p, 8, m, 0); usleep(300000); printf("interface async: %d\n", e);
 	m = xpc_dictionary_create(NULL, NULL, 0); xpc_dictionary_set_string(m, "what", "pipe_routine_async");
-	printf("pipe routine async: %d\n", xpc_pipe_routine_async(p, m, 0));
+	e = xpc_pipe_routine_async(p, m, 0); usleep(300000); printf("pipe routine async: %d\n", e);
 	usleep(300000);
 	printf("reply with port 0: %p, with a valid one: %s\n", (void *)xpc_pipe_create_reply_from_port(0), xpc_type_get_name(xpc_get_type(_xpc_dictionary_create_reply_with_port(server))));
 	printf("reply msg id of a plain dictionary %llu %llu, extract port %u\n", (unsigned long long)_xpc_dictionary_get_reply_msg_id(xpc_dictionary_create(NULL, NULL, 0)), (unsigned long long)_xpc_dictionary_extract_reply_msg_id(xpc_dictionary_create(NULL, NULL, 0)), _xpc_dictionary_extract_reply_port(xpc_dictionary_create(NULL, NULL, 0)));
