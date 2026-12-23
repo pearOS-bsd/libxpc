@@ -50,6 +50,12 @@ $T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_test > $T/bs.ours 2> $T/bs.ours.err; o=$?
 report "bs_test" $T/bs.apple $T/bs.ours $o
 
+# xpc_connection_activate looks a named service up at once (a missing service: the connection is invalid before any send)
+clang -w -O0 $D/activate_lookup_test.c -o $T/activate_lookup_test || exit 1
+$T/activate_lookup_test > $T/actl.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/activate_lookup_test > $T/actl.ours 2> /dev/null; o=$?
+report "activate_lookup_test" $T/actl.apple $T/actl.ours $o
+
 # xpc_pipe_create by name: the handshake of a pipe (containermanagerd answers Apple's request; it dropped ours before the handshake was written)
 clang -w -O0 $D/pipe_test.c -o $T/pipe_test || exit 1
 $T/pipe_test > $T/pipe.apple 2> /dev/null; a=$?

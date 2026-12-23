@@ -177,8 +177,21 @@ static void watch_death(struct conn *c)
 static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_t send);
 
 // PEAR_XPC_TRACE=1: what each connection receives and what a send returns (stderr)
-static bool trace_on(void) { static int t = -1; if (t < 0) t = getenv("PEAR_XPC_TRACE") != NULL; return t; }
-#define TRACE(...) do { if (trace_on()) { fprintf(stderr, "libxpc[%d]: ", getpid()); fprintf(stderr, __VA_ARGS__); } } while (0)
+// (a value that starts with / is a file the lines are appended to: a program may close or redirect its stderr)
+static FILE *trace_fp(void)
+{
+	static FILE *f; static int t = -1;
+	if (t < 0) {
+		const char *v = getenv("PEAR_XPC_TRACE");
+		f = !v ? NULL : v[0] == '/' ? fopen(v, "a") : stderr;
+		if (f && f != stderr) setvbuf(f, NULL, _IOLBF, 0);
+		t = f != NULL;
+	}
+	return f;
+}
+static unsigned trace_tid(void) { uint64_t t = 0; pthread_threadid_np(NULL, &t); return (unsigned)t; }
+static bool trace_on(void) { return trace_fp() != NULL; }
+#define TRACE(...) do { if (trace_on()) { fprintf(trace_fp(), "libxpc[%d.%x]: ", getpid(), trace_tid()); fprintf(trace_fp(), __VA_ARGS__); } } while (0)
 
 static bool peer_allowed(struct conn *c, struct xpc_received *r);
 // one message of the channel of c, on the queue of c and inside the callout of the channel: a handler that calls xpc_dictionary_handoff_reply is in the context that
@@ -359,6 +372,7 @@ static bool connect_locked(struct conn *c)
 {
 	if (c->send) return true;
 	if (c->kind != CLIENT_NAMED && c->kind != CLIENT_ENDPOINT) return false;
+	TRACE("connect %s\n", c->name ? c->name : "?");
 	for (int attempt = 0; attempt < 2; attempt++) {
 		if (!c->service) {
 			if (c->kind != CLIENT_NAMED) return false;
@@ -404,6 +418,7 @@ XPC_EXPORT xpc_connection_t xpc_connection_create(const char *name, dispatch_que
 XPC_EXPORT xpc_connection_t xpc_connection_create_mach_service(const char *name, dispatch_queue_t target, uint64_t flags)
 {
 	struct conn *c = conn_new(flags & LISTENER_FLAG ? LISTENER_NAMED : CLIENT_NAMED, name, target);
+	TRACE("create %s flags %#llx\n", name ? name : "?", (unsigned long long)flags);
 	c->flags = flags;
 	return OBJ(c);
 }
@@ -462,6 +477,7 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 	struct conn *c = C(x);
 	pthread_mutex_lock(&c->lock);
 	if (c->activated) { pthread_mutex_unlock(&c->lock); return; }
+	TRACE("activate %s kind %d\n", c->name ? c->name : "?", c->kind);
 	c->activated = true;
 	bool failed = false;
 	if (!c->cancelled) {
@@ -473,6 +489,11 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 		} else if (c->kind == PEER && c->recv) {	// (a peer made for a pipe message has no ports)
 			watch_death(c);
 			listen_locked(c);
+		} else if (c->kind == CLIENT_NAMED && !c->send && !connect_locked(c)) {
+			// Apple: _xpc_connection_activate_if_needed -> _xpc_connection_init -> _xpc_connection_bootstrap_look_up_slow, on the thread that activates: the look-up
+			// (which also starts an on-demand job: the Dock's look-ups of cfprefsd.agent, uninstall.service, dmd.policy at its activations) is made at once, and a service
+			// that is not there makes the connection invalid ("failed to do a bootstrap look-up")
+			failed = true;
 		}
 	}
 	pthread_mutex_unlock(&c->lock);
@@ -573,7 +594,7 @@ static void send_message_id(xpc_connection_t x, xpc_object_t m, mach_msg_id_t id
 			pthread_mutex_unlock(&c->lock);
 			if (!ok) { if (dead) invalidate(c); break; }
 			kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, 0, 0, id, copy, 0, 0);
-			TRACE("kind %d send to %x: %s\n", c->kind, dest, kr ? mach_error_string(kr) : "ok");
+			TRACE("kind %d (%s) send to %x: %s\n", c->kind, c->name ? c->name : "?", dest, kr ? mach_error_string(kr) : "ok");
 			drop_send(dest);
 			if (kr != MACH_SEND_INVALID_DEST) break;
 			peer_died(c);
@@ -595,6 +616,7 @@ static mach_port_t send_with_reply_port(struct conn *c, xpc_object_t m)
 	if (!ok) { if (dead) invalidate(c); return MACH_PORT_NULL; }
 	mach_port_t reply = xpc_new_reply_port();
 	kern_return_t kr = xpc_send(dest, MACH_MSG_TYPE_COPY_SEND, reply, MACH_MSG_TYPE_MAKE_SEND_ONCE, XPC_MSGID, m, 0, 0);
+	TRACE("send with reply to %s (%x), reply port %x: %s\n", c->name ? c->name : "?", dest, reply, kr ? mach_error_string(kr) : "ok");
 	drop_send(dest);
 	if (kr) {
 		destroy_receive(reply);
