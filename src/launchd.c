@@ -3,6 +3,7 @@
 // bootstrap port (docs/WIRE.md).  Read in Apple's libxpc (macOS 26.7.2, decompiled: tmp/xpc.dis) and measured with test/launchd_test.c against the launchd
 // of the Mac VM (Apple's and ours print the same).
 #include "internal.h"
+int _xpc_service_routine(int routine, xpc_object_t d, xpc_object_t *reply);
 #include <errno.h>
 #include <signal.h>
 #include <syslog.h>
@@ -28,7 +29,6 @@ extern int64_t xpc_int64_get_value(xpc_object_t);
 
 /* ---- the routines of the subsystems of launchd (libxpc: __xpc_interface_routine): the number is launchd's routine number ---- */
 XPC_EXPORT int _xpc_domain_routine(int routine, xpc_object_t d, xpc_object_t *reply) { return xpc_launchd_routine(routine, d, reply); }
-XPC_EXPORT int _xpc_service_routine(int routine, xpc_object_t d, xpc_object_t *reply) { return xpc_launchd_routine(routine, d, reply); }
 XPC_EXPORT int _launch_job_routine(int routine, xpc_object_t d, xpc_object_t *reply) { return xpc_launchd_routine(routine, d, reply); }
 XPC_EXPORT int _launch_job_query_routine(int routine, xpc_object_t d, xpc_object_t *reply) { return xpc_launchd_routine(routine, d, reply); }
 XPC_EXPORT int _launch_server_test_routine(int routine, xpc_object_t d, xpc_object_t *reply) { return xpc_launchd_routine(routine, d, reply); }
@@ -824,37 +824,6 @@ XPC_EXPORT xpc_object_t xpc_copy_event_entitlements(const char *stream, uint64_t
 	xpc_release(d);
 	return r;
 }
-XPC_EXPORT bool xpc_get_event_name(const char *stream, uint64_t token, char *name)
-{
-	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
-	bool ok = false;
-	xpc_dictionary_set_string(d, "stream", stream);
-	xpc_dictionary_set_uint64(d, "token", token);
-	int err = event_routine_dict(0x192, d, &reply);
-	if (err == 0) {
-		const char *n = xpc_dictionary_get_string(reply, "name");
-		if (n) { strlcpy(name, n, 0x80); ok = true; } else err = 0x76;
-	}
-	if (err) syslog(LOG_ERR, "Could not get event name for stream/token: %s/%llu: %d: %s", stream, (unsigned long long)token, err, xpc_strerror(err));
-	if (reply) xpc_release(reply);
-	xpc_release(d);
-	return ok;
-}
-XPC_EXPORT bool xpc_get_service_identifier_for_token(uint64_t token, char *identifier)
-{
-	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
-	bool ok = false;
-	xpc_dictionary_set_uint64(d, "token", token);
-	int err = event_routine_dict(0x19a, d, &reply);
-	if (err == 0) {
-		const char *n = xpc_dictionary_get_string(reply, "identifier");
-		if (n) { strlcpy(identifier, n, 0x80); ok = true; } else err = 0x76;
-	}
-	if (err) syslog(LOG_ERR, "Could not get service identifier for token: %llu: %d: %s", (unsigned long long)token, err, xpc_strerror(err));
-	if (reply) xpc_release(reply);
-	xpc_release(d);
-	return ok;
-}
 #include <pwd.h>
 static uid_t uid_for_name(const char *name)
 {
@@ -864,35 +833,6 @@ static uid_t uid_for_name(const char *name)
 	if (e == 0 && res) return pw.pw_uid;
 	syslog(LOG_ERR, "Could not get uid for user %s: %s", name, strerror(e));
 	return (uid_t)-1;
-}
-XPC_EXPORT uid_t xpc_get_service_uid_for_token(uint64_t token)
-{
-	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
-	uid_t uid = (uid_t)-1;
-	xpc_dictionary_set_uint64(d, "token", token);
-	int err = event_routine_dict(0x19b, d, &reply);
-	if (err) syslog(LOG_ERR, "Could not get uid for token: %llu: %d: %s", (unsigned long long)token, err, xpc_strerror(err));
-	else {
-		const char *user = xpc_dictionary_get_string(reply, "user");
-		uid = user ? uid_for_name(user) : (uid_t)xpc_dictionary_get_uint64(reply, "uid");
-		xpc_release(reply);
-	}
-	xpc_release(d);
-	return uid;
-}
-XPC_EXPORT char *xpc_get_service_name_from_pid(int pid)
-{
-	if (pid == 0) return NULL;
-	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
-	char *r = NULL;
-	xpc_dictionary_set_int64(d, "pid", pid);
-	int err = _xpc_service_routine(0x2d5, d, &reply);
-	xpc_release(d);
-	if (err) { if (reply) xpc_release(reply); return NULL; }
-	const char *n = xpc_dictionary_get_string(reply, "service-name");
-	if (n) r = strdup(n);
-	xpc_release(reply);
-	return r;
 }
 XPC_EXPORT xpc_object_t xpc_coalition_copy_info(uint64_t cid)
 {
@@ -911,29 +851,6 @@ XPC_EXPORT int xpc_coalition_history_pipe_async(mach_port_t port)
 	return err;
 }
 // the dictionary of the process's bootstrap (libxpc: xpc_copy_bootstrap): the answer of launchd's service routine 0x2c7, copied, with the creator's audit token
-XPC_EXPORT xpc_object_t xpc_copy_bootstrap(void)
-{
-	xpc_object_t d = request_type(5, (uint64_t)getpid()), reply = NULL, r = NULL;
-	xpc_dictionary_set_bool(d, "self", true);
-	int err = _xpc_service_routine(0x2c7, d, &reply);
-	xpc_release(d);
-	if (err) return NULL;
-	xpc_object_t b = xpc_dictionary_get_value(reply, "bootstrap");
-	extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, size_t *);
-	size_t n = 0;
-	const void *creator = xpc_dictionary_get_data(reply, "creator", &n);
-	if (n == 32) {
-		extern bool xpc_dictionary_apply(xpc_object_t, bool (^)(const char *, xpc_object_t));
-		r = xpc_dictionary_create(NULL, NULL, 0);
-		struct xpc_dict_s *x = (void *)r;
-		memcpy(&x->token, creator, 32);
-		x->has_token = true;
-		if (b) xpc_dictionary_apply(b, ^bool(const char *k, xpc_object_t v) { xpc_dictionary_set_value(r, k, v); return true; });
-	}
-	xpc_release(reply);
-	return r;
-}
-
 /* ---- service statistics: the records that launchd collected (libxpc: __launch_service_stats_copy_impl, routine 0x386 of the control subsystem) ---- */
 struct launch_service_stats { xpc_object_t labels; void *data; uint32_t count, dropped; };
 XPC_EXPORT int _launch_service_stats_copy_impl(const char *monitor, uint32_t capacity, struct launch_service_stats *out, int version)

@@ -1034,18 +1034,6 @@ XPC_EXPORT bool xpc_connection_get_peer_instance(xpc_connection_t x, unsigned ch
 	return service_instance_of_pid((int)C(x)->token.val[5], uuid);
 }
 XPC_EXPORT bool xpc_get_instance(unsigned char *uuid) { return service_instance_of_pid(getpid(), uuid); }
-XPC_EXPORT void xpc_connection_set_bootstrap(xpc_connection_t x, xpc_object_t a, xpc_object_t b)
-{
-	struct conn *c = C(x);
-	xpc_retain(a);
-	xpc_retain(b);
-	pthread_mutex_lock(&c->lock);
-	if (c->bootstrap[0]) xpc_release(c->bootstrap[0]);
-	if (c->bootstrap[1]) xpc_release(c->bootstrap[1]);
-	c->bootstrap[0] = a;
-	c->bootstrap[1] = b;
-	pthread_mutex_unlock(&c->lock);
-}
 XPC_EXPORT xpc_object_t xpc_endpoint_create_bs_from_port(mach_port_t p)
 {
 	if (!MACH_PORT_VALID(p)) xpc_api_misuse("Cannot create endpoint from invalid mach port.");
