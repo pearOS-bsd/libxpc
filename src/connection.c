@@ -51,7 +51,9 @@ struct conn {
 
 static void destroy_receive(mach_port_t p) { if (MACH_PORT_VALID(p)) mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_RECEIVE, -1); }
 static void drop_send(mach_port_t p) { if (MACH_PORT_VALID(p) || p == MACH_PORT_DEAD) mach_port_deallocate(mach_task_self(), p); }
-static mach_port_t new_receive(void)
+mach_port_t xpc_new_receive_port(void);
+static mach_port_t new_receive(void) { return xpc_new_receive_port(); }
+mach_port_t xpc_new_receive_port(void)
 {
 	mach_port_t p = MACH_PORT_NULL;
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p)) return MACH_PORT_NULL;
@@ -232,6 +234,25 @@ static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_
 	return p;
 }
 
+// 'w00t' (docs/WIRE.md): to the service port, the receive right of SERVER (the service reads what the client sends there) and a send right of CLIENT (the
+// service writes there).  A connection does it at its first send, a pipe made by name (xpc_pipe_create) at its first routine (libxpc: _xpc_connection_check_in_with_ports).
+kern_return_t xpc_send_handshake(mach_port_t service, mach_port_t server, mach_port_t client)
+{
+	struct {
+		mach_msg_header_t h;
+		mach_msg_body_t b;
+		mach_msg_port_descriptor_t d[2];
+	} m = { 0 };
+	m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
+	m.h.msgh_size = sizeof m;
+	m.h.msgh_remote_port = service;
+	m.h.msgh_id = XPC_HANDSHAKE_MSGID;
+	m.b.msgh_descriptor_count = 2;
+	m.d[0] = (mach_msg_port_descriptor_t){ .name = server, .disposition = MACH_MSG_TYPE_MOVE_RECEIVE, .type = MACH_MSG_PORT_DESCRIPTOR };
+	m.d[1] = (mach_msg_port_descriptor_t){ .name = client, .disposition = MACH_MSG_TYPE_MAKE_SEND, .type = MACH_MSG_PORT_DESCRIPTOR };
+	return mach_msg(&m.h, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+}
+
 // with the lock held: a client gets its two ports and greets the listener
 static bool connect_locked(struct conn *c)
 {
@@ -248,19 +269,7 @@ static bool connect_locked(struct conn *c)
 		}
 		mach_port_t server = new_receive(), client = new_receive();
 		if (!server || !client || mach_port_insert_right(mach_task_self(), server, server, MACH_MSG_TYPE_MAKE_SEND)) return false;
-		struct {
-			mach_msg_header_t h;
-			mach_msg_body_t b;
-			mach_msg_port_descriptor_t d[2];
-		} m = { 0 };
-		m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
-		m.h.msgh_size = sizeof m;
-		m.h.msgh_remote_port = c->service;
-		m.h.msgh_id = XPC_HANDSHAKE_MSGID;
-		m.b.msgh_descriptor_count = 2;
-		m.d[0] = (mach_msg_port_descriptor_t){ .name = server, .disposition = MACH_MSG_TYPE_MOVE_RECEIVE, .type = MACH_MSG_PORT_DESCRIPTOR };
-		m.d[1] = (mach_msg_port_descriptor_t){ .name = client, .disposition = MACH_MSG_TYPE_MAKE_SEND, .type = MACH_MSG_PORT_DESCRIPTOR };
-		kern_return_t kr = mach_msg(&m.h, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+		kern_return_t kr = xpc_send_handshake(c->service, server, client);
 		if (!kr) {
 			c->send = server;
 			c->recv = client;

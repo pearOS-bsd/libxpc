@@ -500,6 +500,8 @@ void xpc_dispose_contents(xpc_object_t o)
 		xpc_bundle_dispose(o);
 	} else if (IS(o, connection)) {
 		xpc_connection_dispose(o);
+	} else if (IS(o, pipe)) {
+		xpc_pipe_dispose(o);
 	} else if (IS(o, transaction)) {
 		xpc_transaction_object_dispose(o);
 	}

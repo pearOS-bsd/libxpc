@@ -118,6 +118,9 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 // connection.c
 void xpc_connection_cancel(xpc_connection_t c);
 void xpc_connection_dispose(xpc_connection_t c);
+kern_return_t xpc_send_handshake(mach_port_t service, mach_port_t server, mach_port_t client);
+mach_port_t xpc_new_receive_port(void);
+void xpc_pipe_dispose(xpc_object_t p);
 xpc_object_t xpc_endpoint_create(xpc_connection_t c);
 
 // plist.c, self.c

@@ -4,6 +4,7 @@
 #include "internal.h"
 #include <syslog.h>
 #include <errno.h>
+#include <pthread.h>
 
 extern mach_port_t bootstrap_port;
 
@@ -21,7 +22,11 @@ extern mach_port_t bootstrap_port;
 #define BOOTSTRAP_NO_MEMORY 1105
 #define BOOTSTRAP_NO_CHILDREN 1106
 
-struct pipe { XPC_HEADER; mach_port_t port; uint64_t flags; };
+// A pipe made by name (xpc_pipe_create) is a small connection (libxpc: __xpc_pipe_create, _xpc_pipe_check_in_once): two new ports, SERVER (receive and send rights)
+// and CLIENT, and at the first routine a 'w00t' to the service port moves the receive right of SERVER and gives a send right of CLIENT; the requests then go to the
+// send right of SERVER.  A pipe made from a port (xpc_pipe_create_from_port: launchd's, the bootstrap port) has no such step and sends to the port itself.
+// Without the handshake the daemons that listen with xpc_connection (containermanagerd, opendirectoryd...) drop the request (measured on macOS 26.7.2).
+struct pipe { XPC_HEADER; mach_port_t port; uint64_t flags; mach_port_t server, client; int checkin; pthread_mutex_t lock; };
 static int lookup_endpoint(const char *name, mach_port_t *port, uint64_t type, uint64_t flags, const unsigned char *instance);
 
 static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_object_t *reply)
@@ -49,17 +54,56 @@ static int routine(mach_port_t port, mach_msg_id_t id, xpc_object_t msg, xpc_obj
 	return err;
 }
 
-static struct pipe *pipe_new(mach_port_t port, uint64_t flags)	// takes a send right
+static struct pipe *pipe_new(mach_port_t port, uint64_t flags, bool by_name)	// takes a send right
 {
 	struct pipe *p = xpc_alloc(XT(pipe), sizeof *p);
 	p->port = port;
 	p->flags = flags;
+	pthread_mutex_init(&p->lock, NULL);
+	if (by_name) {
+		p->server = xpc_new_receive_port();
+		p->client = xpc_new_receive_port();
+		if (!p->server || !p->client || mach_port_insert_right(mach_task_self(), p->server, p->server, MACH_MSG_TYPE_MAKE_SEND)) {
+			if (p->server) mach_port_mod_refs(mach_task_self(), p->server, MACH_PORT_RIGHT_RECEIVE, -1);
+			if (p->client) mach_port_mod_refs(mach_task_self(), p->client, MACH_PORT_RIGHT_RECEIVE, -1);
+			p->server = p->client = MACH_PORT_NULL;
+		} else {
+			p->checkin = 1;	// to be done
+		}
+	}
 	return p;
+}
+// the port of the requests; the handshake first when the pipe still owes it (1: owed, 0: none, 2: done, 3: refused).  Returns MACH_PORT_NULL when it failed.
+static mach_port_t pipe_target(struct pipe *p)
+{
+	if (p->checkin == 0 || p->checkin == 2) return p->checkin == 2 ? p->server : p->port;
+	if (p->checkin == 3) return MACH_PORT_NULL;
+	mach_port_t t = MACH_PORT_NULL;
+	pthread_mutex_lock(&p->lock);
+	if (p->checkin == 1) {
+		if (xpc_send_handshake(p->port, p->server, p->client) == KERN_SUCCESS) p->checkin = 2;	// the receive right of server went with the message
+		else p->checkin = 3;
+	}
+	t = p->checkin == 2 ? p->server : MACH_PORT_NULL;
+	pthread_mutex_unlock(&p->lock);
+	return t;
+}
+void xpc_pipe_dispose(xpc_object_t x)
+{
+	struct pipe *p = (void *)x;
+	if (MACH_PORT_VALID(p->port)) mach_port_deallocate(mach_task_self(), p->port);
+	if (p->checkin == 1) {	// never greeted: both ports are still ours
+		if (MACH_PORT_VALID(p->server)) { mach_port_deallocate(mach_task_self(), p->server); mach_port_mod_refs(mach_task_self(), p->server, MACH_PORT_RIGHT_RECEIVE, -1); }
+	} else if (p->checkin == 2 && MACH_PORT_VALID(p->server)) {
+		mach_port_deallocate(mach_task_self(), p->server);	// the send right of the port the service now holds
+	}
+	if (MACH_PORT_VALID(p->client)) mach_port_mod_refs(mach_task_self(), p->client, MACH_PORT_RIGHT_RECEIVE, -1);
+	pthread_mutex_destroy(&p->lock);
 }
 XPC_EXPORT xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint64_t flags)
 {
 	if (MACH_PORT_VALID(port)) mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, 1);
-	return (xpc_pipe_t)pipe_new(port, flags);
+	return (xpc_pipe_t)pipe_new(port, flags, false);
 }
 XPC_EXPORT xpc_pipe_t xpc_pipe_create(const char *name, uint64_t flags)
 {
@@ -68,7 +112,7 @@ XPC_EXPORT xpc_pipe_t xpc_pipe_create(const char *name, uint64_t flags)
 	int e = lookup_endpoint(name, &port, flags & 2 ? 1 : 7, (flags & 2) << 2, NULL);
 	XPC_LOG("xpc_pipe_create(%s, %llx): %d\n", name, (unsigned long long)flags, e);
 	if (e) return NULL;
-	return (xpc_pipe_t)pipe_new(port, flags);
+	return (xpc_pipe_t)pipe_new(port, flags, true);
 }
 XPC_EXPORT void xpc_pipe_invalidate(xpc_pipe_t x)
 {
@@ -80,7 +124,9 @@ XPC_EXPORT int xpc_pipe_routine(xpc_pipe_t x, xpc_object_t msg, xpc_object_t *re
 {
 	struct pipe *p = (void *)x;
 	if (!MACH_PORT_VALID(p->port)) return EPIPE;
-	int e = routine(p->port, 0x40000000, msg, reply);
+	mach_port_t t = pipe_target(p);
+	if (!t) return EPIPE;	// 0x20 in Apple's: the check-in failed
+	int e = routine(t, 0x40000000, msg, reply);
 	XPC_LOG("xpc_pipe_routine: %d\n", e);
 	return e;
 }
@@ -93,7 +139,9 @@ XPC_EXPORT int xpc_pipe_simpleroutine(xpc_pipe_t x, xpc_object_t msg)
 {
 	struct pipe *p = (void *)x;
 	if (!MACH_PORT_VALID(p->port)) return EPIPE;
-	return xpc_send(p->port, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, msg, 0, 0) ? EPIPE : 0;
+	mach_port_t t = pipe_target(p);
+	if (!t) return EPIPE;
+	return xpc_send(t, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, msg, 0, 0) ? EPIPE : 0;
 }
 // server side of a pipe: one message from port; EIO for what is not an XPC message (a 'w00t', a notification)
 XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t flags)
