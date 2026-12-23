@@ -36,6 +36,7 @@ static xpc_object_t one_entitlement(xpc_object_t d, const char *name)
 	if (d) xpc_release(d);
 	return v;
 }
+xpc_object_t xpc_entitlements_for_token(audit_token_t *token) { return entitlements((pid_t)token->val[5], token); }
 XPC_EXPORT xpc_object_t xpc_copy_entitlements_for_self(void)
 {
 	return entitlements(getpid(), NULL);	// NULL for a program without entitlements, as Apple's

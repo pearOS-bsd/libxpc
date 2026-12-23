@@ -47,7 +47,11 @@ struct conn {
 	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
 	uint8_t bs_type;		// xpc_connection_set_bs_type: 0 none, 1 TBD, 2 launching endpoint, 3 non-launching endpoint
 	bool no_logging;		// __xpc_connection_set_logging(c, false)
+	char *label;			// the name that sessions print (Apple: the label of the connection's queue)
 	char *reason;			// why the connection became invalid (xpc_connection_copy_invalidation_reason)
+	xpc_object_t peer_req;		// xpc_connection_set_peer_requirement: every message is checked against it; a listener passes it to its peers
+	audit_token_t req_ok;		// the last sender that met it (Apple keeps a map of pid and pid version)
+	bool req_ok_valid;
 };
 #define C(x) ((struct conn *)(x))
 #define OBJ(x) ((xpc_object_t)(x))
@@ -135,7 +139,13 @@ static void peer_died(struct conn *c)
 {
 	// a peer is over; a client is told "interrupted" (a named one looks the name up again with its next message; one made from an endpoint
 	// cannot, and becomes invalid then)
-	if (c->kind == PEER) { invalidate(c); return; }
+	if (c->kind == PEER) {
+		pthread_mutex_lock(&c->lock);
+		if (!c->reason) c->reason = strdup("Client is gone");
+		pthread_mutex_unlock(&c->lock);
+		invalidate(c);
+		return;
+	}
 	pthread_mutex_lock(&c->lock);
 	drop_ports(c);
 	drop_send(c->service);
@@ -158,6 +168,7 @@ static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_
 static bool trace_on(void) { static int t = -1; if (t < 0) t = getenv("PEAR_XPC_TRACE") != NULL; return t; }
 #define TRACE(...) do { if (trace_on()) { fprintf(stderr, "libxpc[%d]: ", getpid()); fprintf(stderr, __VA_ARGS__); } } while (0)
 
+static bool peer_allowed(struct conn *c, struct xpc_received *r);
 static void on_receive(struct conn *c, mach_port_t port)
 {
 	for (;;) {
@@ -171,6 +182,10 @@ static void on_receive(struct conn *c, mach_port_t port)
 		if (r.id == XPC_HANDSHAKE_MSGID && r.nports == 2) {
 			if (listener) {
 				struct conn *p = peer_new(c, r.ports[0], r.ports[1]);
+				// Apple names the queue of a peer "<label of the listener>.peer[<pid>].<address>"; the label of an anonymous listener is "com.apple.xpc.anonymous.<address>"
+				if (c->kind == LISTENER_ANON) asprintf(&p->label, "com.apple.xpc.anonymous.%p.peer[%d].%p", (void *)c, (int)r.token.val[5], (void *)p);
+				else asprintf(&p->label, "%s.peer[%d].%p", c->name, (int)r.token.val[5], (void *)p);
+				p->token = r.token;
 				// the listener's handler gets the new connection; it must resume it
 				call_handler(c, OBJ(p));
 				xpc_release(OBJ(p));
@@ -189,6 +204,15 @@ static void on_receive(struct conn *c, mach_port_t port)
 				peer_died(c);
 				return;
 			}
+		} else if (r.msg && !peer_allowed(c, &r)) {
+			// the peer does not meet the requirement: the handler gets the error (Apple: __xpc_connection_check_peer_requirement cancels with
+			// the reason "peer code signing requirement"), then the connection is invalid
+			drop_send(r.reply);
+			xpc_release(r.msg);
+			if (!c->reason) c->reason = strdup("Peer forbidden");
+			call_handler(c, OBJ(&_xpc_error_peer_code_signing_requirement));
+			invalidate(c);
+			return;
 		} else if (r.msg) {
 			if (!listener && r.msg->isa == XT(dictionary)) {
 				struct xpc_dict_s *d = (void *)r.msg;
@@ -222,6 +246,27 @@ static void on_receive(struct conn *c, mach_port_t port)
 	}
 }
 
+// the peer requirement of the connection: true when there is none or the sender meets it.  The result is kept for the sender of the last message
+// (same pid and pid version), as Apple's map does.
+static bool peer_allowed(struct conn *c, struct xpc_received *r)
+{
+	pthread_mutex_lock(&c->lock);
+	xpc_object_t req = c->peer_req;
+	bool known = c->req_ok_valid && c->req_ok.val[5] == r->token.val[5] && c->req_ok.val[7] == r->token.val[7];
+	pthread_mutex_unlock(&c->lock);
+	if (!req || known) return true;
+	char *why = NULL;
+	bool ok = xpc_peer_requirement_match_token(req, &r->token, &why);
+	free(why);
+	if (ok) {
+		pthread_mutex_lock(&c->lock);
+		c->req_ok = r->token;
+		c->req_ok_valid = true;
+		pthread_mutex_unlock(&c->lock);
+	}
+	return ok;
+}
+
 // with the lock held: the receive source of c->recv
 static void listen_locked(struct conn *c)
 {
@@ -242,6 +287,9 @@ static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_
 	struct conn *p = conn_new(PEER, listener->name, NULL);
 	p->recv = recv;
 	p->send = send;
+	pthread_mutex_lock(&listener->lock);
+	if (listener->peer_req) p->peer_req = xpc_retain(listener->peer_req);
+	pthread_mutex_unlock(&listener->lock);
 	mach_port_limits_t l = { .mpl_qlimit = MACH_PORT_QLIMIT_LARGE };
 	mach_port_set_attributes(mach_task_self(), recv, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&l, MACH_PORT_LIMITS_INFO_COUNT);
 	return p;
@@ -413,11 +461,13 @@ void xpc_connection_dispose(xpc_connection_t x)
 	drop_send(c->service != c->recv ? c->service : MACH_PORT_NULL);
 	destroy_receive(c->recv);
 	if (c->handler) Block_release(c->handler);
+	if (c->peer_req) xpc_release(c->peer_req);
 	if (!c->activated) dispatch_resume(c->sendq);
 	dispatch_release(c->sendq);
 	dispatch_release(c->q);
 	if (c->finalizer && c->context) c->finalizer(c->context);
 	free(c->name);
+	free(c->label);
 	free(c->reason);
 	pthread_mutex_destroy(&c->lock);
 }
@@ -747,3 +797,58 @@ XPC_EXPORT void xpc_connection_kill(xpc_connection_t x, int sig)
 	} else if (reply) xpc_release(reply);
 	xpc_release(d);
 }
+/* ---- what sessions need (libxpc: _xpc_connection_is_invalid, _xpc_connection_extract_connection, _xpc_connection_pretty_name, xpc_connection_set_peer_requirement) ---- */
+bool xpc_connection_is_invalid(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	pthread_mutex_lock(&c->lock);
+	bool r = c->invalid_told || c->cancelled;
+	pthread_mutex_unlock(&c->lock);
+	return r;
+}
+// Apple's xpc_connection_activate looks a named service up at once: a service that is not there makes the connection invalid before the call returns
+// (measured: xpc_session_activate on a missing mach service gives "Connection init failed at lookup with error 3 - No such process").  The other
+// connections look it up with their first message; this one does it here, for the sessions.
+bool xpc_connection_activate_checked(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	xpc_connection_activate(x);
+	pthread_mutex_lock(&c->lock);
+	bool bad = false;
+	if (!c->cancelled && (c->kind == CLIENT_NAMED || c->kind == CLIENT_ENDPOINT) && !c->send && !connect_locked(c)) bad = true;
+	pthread_mutex_unlock(&c->lock);
+	if (bad) invalidate(c);
+	return !xpc_connection_is_invalid(x);
+}
+// the connection is taken out of its owner: the old event handler is told it is invalid and let go (Apple: _xpc_connection_extract_connection)
+xpc_connection_t xpc_connection_extract(xpc_connection_t x, bool *is_peer)
+{
+	struct conn *c = C(x);
+	if (is_peer) *is_peer = c->kind == PEER;
+	pthread_mutex_lock(&c->lock);
+	xpc_handler_t h = c->handler;
+	c->handler = NULL;
+	pthread_mutex_unlock(&c->lock);
+	if (h) {
+		h(OBJ(&_xpc_error_connection_invalid));
+		Block_release(h);
+	}
+	return x;
+}
+const char *xpc_connection_pretty_name(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	if (c->label) return c->label;
+	if (c->kind == LISTENER_ANON || c->kind == CLIENT_ENDPOINT) return "(anonymous)";
+	return c->name;
+}
+XPC_EXPORT void xpc_connection_set_peer_requirement(xpc_connection_t x, xpc_object_t requirement)
+{
+	struct conn *c = C(x);
+	pthread_mutex_lock(&c->lock);
+	bool twice = c->peer_req != NULL;
+	if (!twice) c->peer_req = xpc_retain(requirement);
+	pthread_mutex_unlock(&c->lock);
+	if (twice) xpc_api_misuse("xpc_connection_set_peer_* family must be called no more than once on a given connection");
+}
+bool xpc_connection_has_peer_requirement(xpc_connection_t x) { return C(x)->peer_req != NULL; }

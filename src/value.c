@@ -32,9 +32,13 @@ XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
 {
 	if (t == XT(mach_send)) return "mach send right";
 	if (t == XT(mach_recv)) return "mach receive right";
+	// measured on macOS 26: a rich error is a type with a name; sessions, listeners and peer requirements are extension types without one
+	// (_xpc_type_get_name: "<unknown>" when __xpc_get_extension_type_vtable finds none)
+	if (t == XT(rich_error)) return "rich error";
+	if (t == XT(session) || t == XT(listener) || t == XT(peer_requirement)) return "<unknown>";
 	for (size_t i = 0; i < sizeof types / sizeof *types; i++)
 		if (types[i].t == t) return types[i].name;
-	return "(unknown)";
+	return "<unknown>";
 }
 
 #define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
@@ -506,5 +510,9 @@ void xpc_dispose_contents(xpc_object_t o)
 		xpc_pipe_dispose(o);
 	} else if (IS(o, transaction)) {
 		xpc_transaction_object_dispose(o);
+	} else if (IS(o, rich_error)) {
+		free(((struct xpc_rich_error_s *)o)->s);
+	} else if (IS(o, session) || IS(o, listener) || IS(o, peer_requirement)) {
+		xpc_session_dispose(o);
 	}
 }

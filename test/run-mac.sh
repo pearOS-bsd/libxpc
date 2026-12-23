@@ -67,6 +67,16 @@ clang -w -O0 $D/bundle_test.c -o $T/bundle_test || exit 1
 $T/bundle_test > $T/bundle.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/bundle_test > $T/bundle.ours 2> /dev/null; o=$?
 report "bundle_test" $T/bundle.apple $T/bundle.ours $o
+# sessions, listeners, rich errors and peer requirements; the test carries an entitlement (a requirement is made against the calling process, which needs a code signature)
+cat > $T/session.entitlements <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>
+EOF
+clang -w -O0 -fblocks $D/session_test.c -o $T/session_test || exit 1
+codesign -f -s - --entitlements $T/session.entitlements $T/session_test || exit 1
+$T/session_test > $T/session.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/session_test > $T/session.ours 2> $T/session.ours.err; o=$?
+report "session_test" $T/session.apple $T/session.ours $o
+grep "not implemented" $T/session.ours.err | sort | uniq -c
 
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
