@@ -96,6 +96,12 @@ $T/entitlement_test > $T/ent.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/entitlement_test > $T/ent.ours 2> /dev/null; o=$?
 report "entitlement_test" $T/ent.apple $T/ent.ours $o
 
+# xpc_array_set_pointer, xpc_array_get_pointer
+clang -w -O0 $D/array_pointer_test.c -o $T/array_pointer_test || exit 1
+$T/array_pointer_test > $T/ap.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/array_pointer_test > $T/ap.ours 2> /dev/null; o=$?
+report "array_pointer_test" $T/ap.apple $T/ap.ours $o
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

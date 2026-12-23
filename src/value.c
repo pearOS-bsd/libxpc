@@ -368,6 +368,24 @@ XPC_EXPORT void *xpc_dictionary_get_pointer(xpc_object_t d, const char *k)
 	xpc_object_t v = xpc_dictionary_get_value(d, k);
 	return IS(v, pointer) ? (void *)(uintptr_t)((struct xpc_num_s *)v)->v.u : NULL;
 }
+XPC_EXPORT xpc_object_t xpc_pointer_create(void *p)
+{
+	struct xpc_num_s *o = num(XT(pointer));
+	o->v.u = (uintptr_t)p;
+	return (xpc_object_t)o;
+}
+XPC_EXPORT void *xpc_pointer_get_value(xpc_object_t o) { return IS(o, pointer) ? (void *)(uintptr_t)((struct xpc_num_s *)o)->v.u : NULL; }
+XPC_EXPORT void xpc_array_set_pointer(xpc_object_t a, size_t i, void *p)
+{
+	struct xpc_num_s *o = num(XT(pointer));
+	o->v.u = (uintptr_t)p;
+	array_set_owned(a, i, (xpc_object_t)o);
+}
+XPC_EXPORT void *xpc_array_get_pointer(xpc_object_t a, size_t i)
+{
+	xpc_object_t v = xpc_array_get_value(a, i);
+	return IS(v, pointer) ? (void *)(uintptr_t)((struct xpc_num_s *)v)->v.u : NULL;
+}
 // the Objective-C class of a type, which NSXPC asks for: the type pointer is the class
 XPC_EXPORT const void *xpc_get_class4NSXPC(xpc_type_t t) { return t; }
 
