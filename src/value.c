@@ -35,7 +35,8 @@ XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
 	if (t == XT(mach_recv)) return "mach receive right";
 	if (t == XT(mach_send_once)) return "mach send once right";
 	if (t == XT(string_cache)) return "string cache";
-	if (t == XT(service_instance)) return "service instance";	// measured: the type of what an attach handler gets
+	if (t == XT(file_transfer)) return "file transfer";
+	if (t == XT(service_instance)) return "service instance";
 	// measured on macOS 26: a rich error is a type with a name; sessions, listeners and peer requirements are extension types without one
 	// (_xpc_type_get_name: "<unknown>" when __xpc_get_extension_type_vtable finds none)
 	if (t == XT(rich_error)) return "rich error";
@@ -557,6 +558,7 @@ void xpc_dispose_contents(xpc_object_t o)
 			xpc_release(d->e[i].val);
 		}
 		free(d->e);
+		xpc_dictionary_request_dispose(d);
 		// a reply that was never made: destroying the send-once right tells the sender
 		if (MACH_PORT_VALID(d->reply_port)) mach_port_deallocate(mach_task_self(), d->reply_port);
 		if (d->conn) xpc_release(d->conn);
@@ -576,5 +578,7 @@ void xpc_dispose_contents(xpc_object_t o)
 		free(((struct xpc_rich_error_s *)o)->s);
 	} else if (IS(o, session) || IS(o, listener) || IS(o, peer_requirement)) {
 		xpc_session_dispose(o);
+	} else if (IS(o, file_transfer)) {
+		xpc_file_transfer_dispose(o);
 	}
 }
