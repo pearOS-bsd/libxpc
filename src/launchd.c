@@ -350,3 +350,357 @@ XPC_EXPORT int launch_service_stats_enable_4ppse(void) { return launch_service_s
 XPC_EXPORT int launch_service_stats_disable_4ppse(void) { return launch_service_stats_disable("com.apple.launchd.service-stats-default"); }
 XPC_EXPORT bool launch_service_stats_is_enabled_4ppse(void) { return launch_service_stats_is_enabled("com.apple.launchd.service-stats-default"); }
 XPC_EXPORT char *launch_path_for_user_service_4coresim(void) { return NULL; }
+
+/* ---- more routines of the domain subsystem ---- */
+extern const char *xpc_dictionary_get_string(xpc_object_t, const char *);
+extern mach_port_t xpc_dictionary_copy_mach_send(xpc_object_t, const char *);
+extern int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t flags);
+extern int xpc_array_dup_fd(xpc_object_t, size_t);
+extern xpc_object_t xpc_copy(xpc_object_t);
+extern void xpc_array_append_value(xpc_object_t, xpc_object_t);
+extern void xpc_dictionary_set_uuid(xpc_object_t, const char *, const unsigned char *);
+extern uint64_t xpc_dictionary_get_uint64(xpc_object_t, const char *);
+#include <bsm/audit.h>
+#include <dispatch/dispatch.h>
+extern size_t xpc_array_get_count(xpc_object_t);
+extern xpc_object_t xpc_array_get_value(xpc_object_t, size_t);
+
+static xpc_object_t request_type(uint64_t type, uint64_t handle)
+{
+	xpc_object_t d = xpc_dictionary_create_empty();
+	xpc_dictionary_set_uint64(d, "type", type);
+	xpc_dictionary_set_uint64(d, "handle", handle);
+	return d;
+}
+// a routine that only answers with an error number (the reply is dropped)
+static int domain_error(int routine, xpc_object_t d)
+{
+	xpc_object_t reply = NULL;
+	int err = _xpc_domain_routine(routine, d, &reply);
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	return err;
+}
+XPC_EXPORT int launch_add_external_service(int uid, const char *path, xpc_object_t overlay)
+{
+	xpc_object_t d = request_type(5, (uint64_t)(int64_t)uid);
+	xpc_dictionary_set_string(d, "path", path);
+	xpc_dictionary_set_value(d, "overlay", overlay);
+	return domain_error(0x33f, d);
+}
+XPC_EXPORT int launch_create_persona(int uid)
+{
+	xpc_object_t d = request_type(1, 0);
+	xpc_dictionary_set_uint64(d, "uid", (uint64_t)(int64_t)uid);
+	return domain_error(0x346, d);
+}
+XPC_EXPORT int launch_destroy_persona(int persona) { return domain_error(0x321, request_type(2, (uint64_t)(int64_t)persona)); }
+XPC_EXPORT int launch_userspace_reboot_with_purpose(uint64_t purpose)
+{
+	xpc_object_t d = request_type(1, 0);
+	xpc_dictionary_set_uint64(d, "flags", 0x2100000000000000ull);
+	xpc_dictionary_set_uint64(d, "userreboot_purpose", purpose);
+	return domain_error(0x335, d);
+}
+XPC_EXPORT int launch_load_jetsam_properties_path(const char *path)
+{
+	xpc_object_t d = request_type(1, 0);
+	xpc_dictionary_set_string(d, "path", path);
+	return domain_error(0x352, d);
+}
+XPC_EXPORT int launch_load_mounted_jetsam_properties(const char *mount_point)
+{
+	xpc_object_t d = request_type(1, 0);
+	xpc_dictionary_set_string(d, "mount-point", mount_point);
+	return domain_error(0x34e, d);
+}
+extern kern_return_t audit_session_port(au_asid_t asid, mach_port_t *portname);
+XPC_EXPORT int launch_get_user_context(uid_t uid, bool loginwindow, mach_port_t *bootstrap, mach_port_t *exception, mach_port_t *audit_session)
+{
+	xpc_object_t d = request_type(1, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "uid", uid);
+	xpc_dictionary_set_bool(d, "loginwindow", loginwindow);
+	int err = _xpc_domain_routine(0x343, d, &reply);
+	if (!err) {
+		*bootstrap = xpc_dictionary_copy_mach_send(reply, "bootstrap");
+		*exception = xpc_dictionary_copy_mach_send(reply, "exception");
+		err = audit_session_port((au_asid_t)xpc_dictionary_get_uint64(reply, "audit"), audit_session);
+		xpc_release(reply);
+	}
+	xpc_release(d);
+	return err;
+}
+XPC_EXPORT xpc_object_t launch_job_query_get_additional_job_properties(int *err)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	int e = _launch_job_query_routine(0x4b0, d, &reply);
+	xpc_object_t r = NULL;
+	if (e == 0) {
+		xpc_object_t v = xpc_dictionary_get_value(reply, "additional-properties");
+		if (v && v->isa == XT(dictionary)) r = xpc_retain(v);
+	}
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	*err = e;
+	return r;
+}
+XPC_EXPORT xpc_object_t launch_service_instance_copy_uuids(const char *name, int *err)
+{
+	xpc_object_t d = request_type(7, 0), reply = NULL;
+	xpc_dictionary_set_string(d, "name", name);
+	int e = _xpc_service_routine(0x2d3, d, &reply);
+	xpc_release(d);
+	if (e) { if (err) *err = e; return NULL; }
+	xpc_object_t v = xpc_dictionary_get_value(reply, "uuids");
+	xpc_object_t r = v && v->isa == XT(array) ? xpc_retain(v) : NULL;	// libxpc retains what xpc_dictionary_get_array gave: NULL is a crash there, here a NULL
+	xpc_release(reply);
+	return r;
+}
+XPC_EXPORT int launch_trial_factors_active_reload(xpc_object_t *errors)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	int e = _launch_trial_factors_routine(0x514, d, &reply);
+	xpc_release(d);
+	if (e) return e;
+	if (!reply) return 0x76;
+	int64_t re = xpc_dictionary_get_int64(reply, "reload-error");
+	xpc_object_t v = xpc_dictionary_get_value(reply, "errors");
+	if (re == 0) { xpc_release(reply); return 0x76; }	// libxpc: the answer is kept only when there was an error to tell
+	*errors = v && v->isa == XT(dictionary) ? xpc_retain(v) : NULL;
+	xpc_release(reply);
+	return (int)re;
+}
+XPC_EXPORT int launch_activate_socket(const char *name, int **fds, size_t *cnt)
+{
+	xpc_object_t d = request_type(6, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "flags", 0x20);
+	xpc_dictionary_set_string(d, "name", name);
+	int err = _xpc_domain_routine(0x325, d, &reply);	// libxpc: __xpc_domain_routine_activate
+	if (err == 0) {
+		xpc_object_t a = xpc_dictionary_get_value(reply, "port");
+		err = 0x76;
+		if (a && a->isa == XT(array)) {
+			size_t n = xpc_array_get_count(a);
+			int *v = malloc(n * sizeof(int) ? n * sizeof(int) : 1);
+			for (size_t i = 0; i < n; i++) v[i] = xpc_array_dup_fd(a, i);
+			*fds = v;
+			*cnt = n;
+			err = 0;
+		}
+	}
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	return err;
+}
+// the answer of a routine that was sent with a port for it: libxpc _xpc_domain_routine_async (a send-once right made from our receive right)
+static int domain_routine_async(int routine, xpc_object_t d, mach_port_t port)
+{
+	kern_return_t kr = xpc_send(bootstrap_port, MACH_MSG_TYPE_COPY_SEND, port, MACH_MSG_TYPE_MAKE_SEND_ONCE, 0x40000000 | routine, d, 0, 0);
+	return kr ? EPIPE : 0;
+}
+// the reply on the port is {error}; the handler gets it on the queue and the port ends
+static void async_error_to(int routine, xpc_object_t d, dispatch_queue_t q, void (^handler)(int))
+{
+	mach_port_t port = xpc_new_reply_port();
+	int err = domain_routine_async(routine, d, port);
+	handler = Block_copy(handler);
+	if (err) {
+		mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+		dispatch_async(q, ^{ handler(err); Block_release(handler); });
+		return;
+	}
+	dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, q);
+	dispatch_source_set_event_handler(s, ^{
+		xpc_object_t m = NULL;
+		int e = xpc_pipe_receive(port, &m, 0);
+		if (!e) { e = (int)xpc_dictionary_get_int64(m, "error"); xpc_release(m); }
+		handler(e);
+		dispatch_source_cancel(s);
+		Block_release(handler);
+	});
+	dispatch_source_set_cancel_handler(s, ^{ mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1); dispatch_release(s); });
+	dispatch_activate(s);
+}
+XPC_EXPORT void launch_remove_external_service(const char *name, const char *version, dispatch_queue_t q, void (^handler)(int))
+{
+	xpc_object_t d = request_type(1, 0);
+	xpc_dictionary_set_string(d, "name", name);
+	if (version) xpc_dictionary_set_string(d, "version", version);
+	async_error_to(0x340, d, q, handler);
+	xpc_release(d);
+}
+XPC_EXPORT void launch_cryptex_terminate(const char *cryptex, dispatch_queue_t q, void (^handler)(int))
+{
+	xpc_object_t d = xpc_dictionary_create_empty();
+	xpc_dictionary_set_uint64(d, "type", 1);
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_string(d, "cryptex", cryptex);
+	async_error_to(0x34f, d, q, handler);
+	xpc_release(d);
+}
+XPC_EXPORT int launch_urgent_log_submission_completed(int pid, int pid_version)
+{
+	xpc_object_t d = request_type(1, 0);
+	xpc_dictionary_set_int64(d, "pid", pid);
+	xpc_dictionary_set_int64(d, "pid-version", pid_version);
+	mach_port_t port = xpc_new_reply_port();
+	int err = domain_routine_async(0x350, d, port);
+	mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+	xpc_release(d);
+	return err;
+}
+static bool print_disable_error_cb(const char *k, xpc_object_t v, void *ctx) { (void)ctx; fprintf(stderr, "%s: %s\n", k, xpc_strerror((int)xpc_int64_get_value(v))); return true; }
+// waits until the service is gone: the "monitor" right of the answer dies
+static void bootout_wait(xpc_object_t reply)
+{
+	mach_port_t monitor = xpc_dictionary_copy_mach_send(reply, "monitor");
+	if (!MACH_PORT_VALID(monitor)) return;
+	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+	dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_SEND, monitor, DISPATCH_MACH_SEND_DEAD, dispatch_get_global_queue(0, 0));
+	dispatch_source_set_event_handler(s, ^{ dispatch_semaphore_signal(sem); });
+	dispatch_source_set_cancel_handler(s, ^{ mach_port_deallocate(mach_task_self(), monitor); });
+	dispatch_activate(s);
+	dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+	dispatch_source_cancel(s);
+	dispatch_release(s);
+}
+XPC_EXPORT int launch_bootout_user_service_4coresim_with_flags(const char *name, uint64_t flags)
+{
+	xpc_object_t d = request_type(2, geteuid()), reply = NULL;
+	xpc_dictionary_set_string(d, "name", name);
+	if (flags & 1) xpc_dictionary_set_bool(d, "wait", true);
+	int err = _xpc_domain_routine(0x321, d, &reply);
+	if (!err) {
+		bootout_wait(reply);
+		err = (int)xpc_dictionary_get_int64(reply, "bootout-error");
+		xpc_object_t errors = xpc_dictionary_get_value(reply, "errors");
+		extern void xpc_dictionary_apply_f(xpc_object_t, void *, bool (*)(const char *, xpc_object_t, void *));
+		if (errors) xpc_dictionary_apply_f(errors, NULL, print_disable_error_cb);
+		xpc_release(reply);
+	}
+	xpc_release(d);
+	return err;
+}
+XPC_EXPORT int launch_bootout_user_service_4coresim(const char *name) { return launch_bootout_user_service_4coresim_with_flags(name, 0); }
+XPC_EXPORT char *launch_version_for_user_service_4coresim(const char *name)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "type", 2);
+	xpc_dictionary_set_uint64(d, "handle", geteuid());
+	xpc_dictionary_set_string(d, "name", name);
+	int err = _xpc_service_routine(0x2c8, d, &reply);
+	xpc_release(d);
+	if (err) return NULL;
+	xpc_object_t attrs = xpc_dictionary_get_value(reply, "attrs");
+	const char *v = attrs ? xpc_dictionary_get_string(attrs, "version") : NULL;
+	char *r = v ? strdup(v) : NULL;
+	xpc_release(reply);
+	return r;
+}
+static xpc_object_t instance_request(const char *name, const unsigned char *uuid)
+{
+	xpc_object_t d = request_type(7, 0);
+	xpc_dictionary_set_string(d, "name", name);
+	xpc_dictionary_set_uuid(d, "instance", uuid);
+	return d;
+}
+XPC_EXPORT int launch_service_instance_create(const char *name, const unsigned char *uuid)
+{
+	xpc_object_t d = instance_request(name, uuid), reply = NULL;
+	int err = _xpc_service_routine(0x2d1, d, &reply);
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	return err;
+}
+XPC_EXPORT int launch_service_instance_remove(const char *name, const unsigned char *uuid, dispatch_queue_t q, void (^handler)(int))
+{
+	xpc_object_t d = instance_request(name, uuid), reply = NULL;
+	int err = _xpc_service_routine(0x2d2, d, &reply);
+	handler = Block_copy(handler);
+	mach_port_t monitor = err == 0 ? xpc_dictionary_copy_mach_send(reply, "monitor") : MACH_PORT_NULL;
+	if (err == 0 && MACH_PORT_VALID(monitor)) {
+		// the handler runs when the instance is gone: its monitor right dies
+		dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_SEND, monitor, DISPATCH_MACH_SEND_DEAD, q);
+		dispatch_source_set_event_handler(s, ^{ handler(0); Block_release(handler); dispatch_source_cancel(s); });
+		dispatch_source_set_cancel_handler(s, ^{ mach_port_deallocate(mach_task_self(), monitor); dispatch_release(s); });
+		dispatch_activate(s);
+	} else dispatch_async(q, ^{ handler(err); Block_release(handler); });
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	return err;
+}
+// attributes of a process, as extension properties (libxpc: __translate_attrs)
+static xpc_object_t translate_attrs(xpc_object_t a)
+{
+	xpc_object_t r = xpc_dictionary_create(NULL, NULL, 0);
+	const char *s;
+	static const struct { const char *from, *to; } strs[] = { { "path", "XPCExtensionPath" }, { "bundle-id", "XPCExtensionBundleIdentifier" }, { "version", "XPCExtensionBundleVersion" },
+	    { "XPCExtensionHostBundleIdentifier", "XPCExtensionHostBundleIdentifier" } };
+	for (int i = 0; i < 4; i++) if ((s = xpc_dictionary_get_string(a, strs[i].from))) xpc_dictionary_set_string(r, strs[i].to, s);
+	int host = (int)xpc_dictionary_get_int64(a, "XPCExtensionHostPID"), pid = (int)xpc_dictionary_get_int64(a, "XPCExtensionPID");
+	if (host) xpc_dictionary_set_int64(r, "XPCExtensionHostPID", host);
+	if (pid) xpc_dictionary_set_int64(r, "XPCExtensionPID", pid);
+	if (xpc_dictionary_get_bool(a, "XPCExtensionXPCBundle")) xpc_dictionary_set_bool(r, "XPCExtensionXPCBundle", true);
+	return r;
+}
+// the attributes launchd keeps for a process (libxpc: __xpc_connection_copy_attrs, here for a process number: a connection gives its peer's pid)
+XPC_EXPORT xpc_object_t xpc_connection_copy_attrs_for_pid(int pid)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL, attrs = NULL;
+	if (pid == 0) xpc_api_misuse("Attempt to get connection property with no connection and no target PID.");
+	xpc_dictionary_set_int64(d, "pid", pid);
+	int err = _xpc_service_routine(0x2c8, d, &reply);
+	if (err == 0) {
+		xpc_object_t v = xpc_dictionary_get_value(reply, "attrs");
+		if (v) attrs = xpc_retain(v);
+		xpc_release(reply);
+	} else if (err != 0x71) syslog(LOG_ERR, "Could not get attrs using %s for pid %d: %d: %s", "pid", pid, err, xpc_strerror(err));
+	xpc_release(d);
+	return attrs;
+}
+XPC_EXPORT xpc_object_t launch_copy_properties_for_pid_4assertiond(int pid)
+{
+	xpc_object_t a = xpc_connection_copy_attrs_for_pid(pid);
+	if (!a) return NULL;
+	xpc_object_t r = translate_attrs(a);
+	xpc_release(a);
+	return r;
+}
+XPC_EXPORT xpc_object_t launch_copy_extension_properties_for_pid(int pid)
+{
+	xpc_object_t a = xpc_connection_copy_attrs_for_pid(pid), r = NULL;
+	if (!a) return NULL;
+	if (xpc_dictionary_get_bool(a, "extension")) r = translate_attrs(a);
+	xpc_release(a);
+	return r;
+}
+XPC_EXPORT xpc_object_t launch_copy_endpoints_properties_for_pid(int pid)
+{
+	xpc_object_t a = xpc_connection_copy_attrs_for_pid(pid), r = NULL;
+	if (!a) return NULL;
+	xpc_object_t v = xpc_dictionary_get_value(a, "XPCServiceEndpoints");
+	if (v) r = xpc_copy(v);
+	xpc_release(a);
+	return r;
+}
+XPC_EXPORT xpc_object_t launch_copy_busy_extension_instances(const char **names, size_t count)
+{
+	xpc_object_t d = request_type(1, 0), reply = NULL;
+	xpc_object_t arr = xpc_array_create(NULL, 0);
+	for (size_t i = 0; i < count; i++) xpc_array_set_string(arr, (size_t)-1, names[i]);
+	xpc_dictionary_set_value(d, "names", arr);
+	xpc_release(arr);
+	xpc_object_t r = NULL;
+	if (_xpc_domain_routine(0x341, d, &reply) == 0) {
+		r = xpc_array_create(NULL, 0);
+		xpc_object_t inst = xpc_dictionary_get_value(reply, "instances");
+		for (size_t i = 0, n = xpc_array_get_count(inst); i < n; i++) {
+			xpc_object_t t = translate_attrs(xpc_array_get_value(inst, i));
+			xpc_array_append_value(r, t);
+			xpc_release(t);
+		}
+		xpc_release(reply);
+	}
+	xpc_release(d);
+	return r;
+}
