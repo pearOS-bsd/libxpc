@@ -220,6 +220,10 @@ clang -w -O0 -fblocks $D/system_test.c -o $T/system_test || rc=1
 $T/system_test > $T/system.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/system_test > $T/system.ours 2>/dev/null
 if diff $T/system.apple $T/system.ours > $T/diff; then echo "== system_test: same output as Apple's ($(wc -l < $T/system.apple | tr -d ' ') lines)"; else echo "== system_test: DIFFERENT"; cat $T/diff; rc=1; fi
+clang -w -O0 -fblocks $D/connection2_test.c -o $T/connection2_test || rc=1
+$T/connection2_test > $T/connection2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/connection2_test > $T/connection2.ours 2>/dev/null
+if diff $T/connection2.apple $T/connection2.ours > $T/diff; then echo "== connection2_test: same output as Apple's ($(wc -l < $T/connection2.apple | tr -d ' ') lines)"; else echo "== connection2_test: DIFFERENT"; cat $T/diff; rc=1; fi
 # xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
 clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
 $T/actc > $T/actc.apple 2>&1

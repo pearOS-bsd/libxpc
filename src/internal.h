@@ -32,6 +32,7 @@ void dispatch_mach_cancel(dispatch_mach_t dm);
 mach_msg_header_t *dispatch_mach_msg_get_msg(dispatch_mach_msg_t message, size_t *size_ptr);
 void dispatch_mach_handoff_reply(dispatch_queue_t queue, mach_port_t port, dispatch_block_t block);
 bool dispatch_mach_can_handoff_4libxpc(void);
+int dispatch_set_qos_class_fallback(dispatch_object_t object, qos_class_t qos);
 void dispatch_mach_handoff_reply_f(dispatch_queue_t queue, mach_port_t port, void *context, dispatch_function_t function);
 
 typedef struct xpc_obj *xpc_object_t;
