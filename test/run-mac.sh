@@ -78,6 +78,12 @@ DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/session_test > $T/session.ours 2> $
 report "session_test" $T/session.apple $T/session.ours $o
 grep "not implemented" $T/session.ours.err | sort | uniq -c
 
+# xpc_connection_copy_bundle_id, xpc_is_kind_of_xpc_object4NSXPC
+clang -w -O0 $D/bundle_id_test.c -o $T/bundle_id_test || exit 1
+$T/bundle_id_test > $T/bid.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/bundle_id_test > $T/bid.ours 2> /dev/null; o=$?
+report "bundle_id_test" $T/bid.apple $T/bid.ours $o
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

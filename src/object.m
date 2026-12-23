@@ -46,3 +46,10 @@ static id description_string(void *o)
 
 #define XPC_CLASS(n, id) @interface OS_xpc_##n : OS_xpc_object @end @implementation OS_xpc_##n @end
 XPC_CLASSES(XPC_CLASS)
+
+// libxpc: objc_opt_isKindOfClass(object, [OS_xpc_object class]); NSXPC asks it before it takes a value for an xpc object
+XPC_EXPORT bool xpc_is_kind_of_xpc_object4NSXPC(id o)
+{
+	extern bool objc_opt_isKindOfClass(id, Class);
+	return objc_opt_isKindOfClass(o, [OS_xpc_object class]);
+}

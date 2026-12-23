@@ -282,14 +282,29 @@ XPC_EXPORT kern_return_t bootstrap_register2(mach_port_t bp, const char *name, m
 	return plain(bp, ROUTINE_REGISTER, d);
 }
 XPC_EXPORT kern_return_t bootstrap_register(mach_port_t bp, const char *name, mach_port_t port) { return bootstrap_register2(bp, name, port, 0); }
-// instance: only NULL was measured; a uuid is sent as in the look-up request
-XPC_EXPORT kern_return_t bootstrap_check_in2(mach_port_t bp, const char *name, mach_port_t *sp, const unsigned char *instance)
+// bootstrap_check_in3(bp, name, port, instance out, flags) (libxpc: request {name, flags} to routine 0xce, answer {port, instance}); the instance goes into the
+// 16 bytes that the caller gives.  bootstrap_check_in2(bp, name, port, flags) is check_in3 with a zero uuid buffer (disassembly of Apple's: the 4th argument is the flags,
+// not an instance; Dock passes 1 and died on a uuid pointer of 1).
+XPC_EXPORT kern_return_t bootstrap_check_in3(mach_port_t bp, const char *name, mach_port_t *sp, unsigned char *instance, uint64_t flags)
 {
-	xpc_object_t d = request(name, 0);
-	if (instance) xpc_dictionary_set_uuid(d, "instance", instance);
+	xpc_object_t d = request(name, flags);
 	xpc_dictionary_set_mach_send(d, "domain-port", bp);
 	*sp = MACH_PORT_NULL;
-	return boot_error(ask(bp, ROUTINE_CHECKIN, d, XT(mach_recv), sp));
+	xpc_object_t reply = NULL;
+	int err = MACH_PORT_VALID(bp) ? routine(bp, 0x40000000 | ROUTINE_CHECKIN, d, &reply) : EPIPE;
+	if (!err) {
+		err = port_answer(reply, XT(mach_recv), sp);
+		const unsigned char *u = xpc_dictionary_get_uuid(reply, "instance");
+		if (u && instance) memcpy(instance, u, 16);
+		xpc_release(reply);
+	}
+	xpc_release(d);
+	return boot_error(err);
+}
+XPC_EXPORT kern_return_t bootstrap_check_in2(mach_port_t bp, const char *name, mach_port_t *sp, uint64_t flags)
+{
+	unsigned char instance[16] = { 0 };
+	return bootstrap_check_in3(bp, name, sp, instance, flags);
 }
 XPC_EXPORT kern_return_t bootstrap_look_up_per_user(mach_port_t bp, const char *name, uid_t uid, mach_port_t *sp)
 {
@@ -451,7 +466,7 @@ int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply) { retur
    a look-up (routine 0x324) of {type, handle, lookup-handle 0, flags, name, [instance]}; the answer's port is the endpoint's, its "non-launching" says which
    kind (*kind: 2 launching, 3 non-launching, the value that xpc_connection_set_bs_type takes) */
 extern bool xpc_dictionary_get_bool(xpc_object_t d, const char *key);
-extern const unsigned char *xpc_dictionary_get_uuid(xpc_object_t d, const char *key);
+
 static xpc_object_t endpoint_bs(const char *name, uint64_t type, uint64_t handle, const unsigned char *instance, uint64_t flags, uint8_t *kind)
 {
 	*kind = 0;

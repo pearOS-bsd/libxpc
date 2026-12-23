@@ -676,6 +676,30 @@ XPC_EXPORT void xpc_connection_send_barrier(xpc_connection_t x, dispatch_block_t
 XPC_EXPORT const char *xpc_connection_get_name(xpc_connection_t c) { return C(c)->name; }
 XPC_EXPORT uid_t xpc_connection_get_euid(xpc_connection_t c) { return C(c)->token.val[1]; }
 XPC_EXPORT gid_t xpc_connection_get_egid(xpc_connection_t c) { return C(c)->token.val[2]; }
+// xpc_connection_copy_bundle_id: the attributes of the peer from launchd (service routine 0x2c8 of the interface 2, libxpc: __xpc_connection_copy_attrs with pid -1), key
+// "bundle-id"; a connection with a send right asks by that right ("service-port"), one with a known peer by its pid, a client without a connection yet by its own pid and
+// the label of its queue.  NULL when launchd has no answer (it has none for most services: measured on macOS 26.7.2 with cfprefsd, containermanagerd).
+XPC_EXPORT char *xpc_connection_copy_bundle_id(xpc_connection_t x)
+{
+	struct conn *c = C(x);
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	pthread_mutex_lock(&c->lock);
+	mach_port_t sp = c->send;
+	pid_t peer = (pid_t)c->token.val[5];
+	pthread_mutex_unlock(&c->lock);
+	if (MACH_PORT_VALID(sp)) xpc_dictionary_set_mach_send(d, "service-port", sp);
+	else if (peer) { xpc_dictionary_set_int64(d, "pid", peer); xpc_dictionary_set_int64(d, "token.pid", peer); }
+	else { xpc_dictionary_set_uint64(d, "type", 5); xpc_dictionary_set_uint64(d, "handle", (uint64_t)getpid()); xpc_dictionary_set_string(d, "name", dispatch_queue_get_label(c->q)); }
+	char *r = NULL;
+	if (!xpc_launchd_routine(0x2c8, d, &reply) && reply) {
+		xpc_object_t attrs = xpc_dictionary_get_value(reply, "attrs");
+		const char *b = attrs && ((struct xpc_obj *)attrs)->isa == XT(dictionary) ? xpc_dictionary_get_string(attrs, "bundle-id") : NULL;
+		if (b) r = strdup(b);
+	}
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	return r;
+}
 XPC_EXPORT pid_t xpc_connection_get_pid(xpc_connection_t c) { return (pid_t)C(c)->token.val[5]; }
 XPC_EXPORT pid_t xpc_connection_get_asid(xpc_connection_t c) { return (pid_t)C(c)->token.val[6]; }
 XPC_EXPORT void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *t) { *t = C(c)->token; }

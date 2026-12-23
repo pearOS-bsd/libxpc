@@ -95,6 +95,7 @@ int64_t xpc_dictionary_get_int64(xpc_object_t d, const char *key);
 void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
 void xpc_dictionary_set_int64(xpc_object_t d, const char *key, int64_t v);
 void xpc_dictionary_set_uuid(xpc_object_t d, const char *key, const unsigned char u[16]);
+const unsigned char *xpc_dictionary_get_uuid(xpc_object_t d, const char *key);
 void xpc_dictionary_set_mach_send(xpc_object_t d, const char *key, mach_port_t p);
 bool xpc_send_reply(xpc_object_t reply);		// true when reply carried the right of a received message
 xpc_object_t xpc_copy(xpc_object_t o);
