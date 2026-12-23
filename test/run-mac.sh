@@ -306,4 +306,19 @@ clang -w -O0 $D/vtables_test.c -o $T/vtables_test || rc=1
 $T/vtables_test > $T/vtables.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/vtables_test > $T/vtables.ours 2> /dev/null; o=$?
 report "vtables_test" $T/vtables.apple $T/vtables.ours $o
+# xpc_receive_mach_msg, __xpc_payload_create_from_mach_msg (OS_xpc_payload), the accessors of a received dictionary's request
+clang -w -O0 $D/receive_test.c -lobjc -o $T/receive_test || rc=1
+$T/receive_test > $T/receive.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/receive_test > $T/receive.ours 2> /dev/null; o=$?
+report "receive_test" $T/receive.apple $T/receive.ours $o
+# the remote transport: xpc_install_remote_hooks, xpc_receive_remote_msg, xpc_get_attachment_endpoint, the reply message id
+clang -w -O0 $D/remote_test.c -o $T/remote_test || rc=1
+$T/remote_test > $T/remote.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/remote_test > $T/remote.ours 2> /dev/null; o=$?
+report "remote_test" $T/remote.apple $T/remote.ours $o
+# __xpc_pipe_handle_mig and xpc_pipe_routine_forward on real ports
+clang -w -O0 $D/mig_test.c -o $T/mig_test || rc=1
+$T/mig_test > $T/mig.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/mig_test > $T/mig.ours 2> /dev/null; o=$?
+report "mig_test" $T/mig.apple $T/mig.ours $o
 exit $rc

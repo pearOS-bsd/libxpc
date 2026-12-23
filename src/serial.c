@@ -463,6 +463,25 @@ foreign:
 	return KERN_SUCCESS;
 }
 
+// the body of a message that __xpc_payload_create_from_mach_msg cut into its parts (libxpc: _xpc_graph_unpack): the payload owns the bytes, the message its rights;
+// the rights that no value takes are given back here and cleared in the descriptors, so that the destruction of the message does not give them back twice (the reply right was taken from the header by the caller)
+kern_return_t xpc_unpack_payload(mach_msg_header_t *h, const uint8_t *body, size_t body_size, mach_msg_port_descriptor_t *ports, size_t nports, struct xpc_received *out)
+{
+	memset(out, 0, sizeof *out);
+	out->id = h->msgh_id;
+	mach_msg_audit_trailer_t *tr = (void *)((char *)h + ((h->msgh_size + 3) & ~3u));
+	out->token = tr->msgh_audit;
+	uint32_t magic[2] = { 0, 0 };
+	if (body_size >= 8) memcpy(magic, body, 8);
+	if (magic[0] == XPC_WIRE_MAGIC && magic[1] == XPC_WIRE_VERSION) {
+		struct in s = { body + 8, body + body_size, ports, nports, 0, false, 0, NULL };
+		out->msg = get_value(&s);
+		for (size_t i = 0; i < nports; i++)
+			if (ports[i].name) { mach_port_deallocate(mach_task_self(), ports[i].name); ports[i].name = MACH_PORT_NULL; }
+	}
+	return KERN_SUCCESS;
+}
+
 /* ---- xpc_make_serialization, xpc_create_from_serialization: the body of a message with the magic 0x42133742 (Apple's graph serializer; measured: test/serialization_test.c).
    The "ool" argument is a block: the writer calls it with each file transfer (bool (^)(xpc_object_t), true when the transport was started), the reader calls
    its block with each file transfer it made (void (^)(xpc_object_t)); without one a message with a file transfer is not made and not read. ---- */

@@ -78,6 +78,11 @@ struct xpc_dict_s {
 	mach_msg_id_t reply_id;
 	xpc_connection_t conn;		// retained
 	audit_token_t token; bool has_token;
+	// the request of a received message (libxpc: the received message at +0x58 of a dictionary)
+	uint8_t subtype;		// 0 made here, 1 received
+	uint8_t req_flags;		// bit 0 the transport is remote, bit 1 a transaction is held, bit 2 the id was 0x40000000
+	uint64_t remote_reply_id;	// remote transport: the id the answer has to carry (reply_port is the mach one)
+	void *voucher;
 };
 
 struct xpc_cache_s;
@@ -138,7 +143,8 @@ void xpc_check_sendable(xpc_object_t m);	// the process stops when m has a file 
 // receives one message; returns a mach_msg_return_t. *msg is NULL for messages without an XPC payload (the caller looks at *id).
 struct xpc_received { mach_msg_id_t id; xpc_object_t msg; mach_port_t reply; audit_token_t token; mach_port_t ports[2]; int nports; };
 kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeout_t timeout, struct xpc_received *out);
-kern_return_t xpc_parse_message(mach_msg_header_t *h, bool owned, struct xpc_received *out);	// a message that is already received (dispatch_mach)
+kern_return_t xpc_parse_message(mach_msg_header_t *h, bool owned, struct xpc_received *out);
+kern_return_t xpc_unpack_payload(mach_msg_header_t *h, const uint8_t *body, size_t body_size, mach_msg_port_descriptor_t *ports, size_t nports, struct xpc_received *out);	// a message that is already received (dispatch_mach)
 
 // connection.c
 void xpc_connection_cancel(xpc_connection_t c);
@@ -160,6 +166,9 @@ mach_port_t xpc_new_receive_port(void);
 void xpc_pipe_dispose(xpc_object_t p);
 xpc_object_t xpc_endpoint_create(xpc_connection_t c);
 
+void xpc_dictionary_request_dispose(struct xpc_dict_s *d);	// receive.c: what a received dictionary gives back
+int _xpc_pipe_handle_mig(mach_msg_header_t *in, mach_msg_header_t *out, int (*demux)(mach_msg_header_t *, mach_msg_header_t *));
+mach_port_t _xpc_dictionary_extract_reply_port(xpc_object_t m);
 // plist.c, self.c
 xpc_object_t xpc_create_from_plist(const void *data, size_t len);
 void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *token);
