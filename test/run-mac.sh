@@ -50,6 +50,12 @@ $T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_test > $T/bs.ours 2> $T/bs.ours.err; o=$?
 report "bs_test" $T/bs.apple $T/bs.ours $o
 
+# xpc_pipe_create by name: the handshake of a pipe (containermanagerd answers Apple's request; it dropped ours before the handshake was written)
+clang -w -O0 $D/pipe_test.c -o $T/pipe_test || exit 1
+$T/pipe_test > $T/pipe.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/pipe_test > $T/pipe.ours 2> /dev/null; o=$?
+report "pipe_test" $T/pipe.apple $T/pipe.ours $o
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?
