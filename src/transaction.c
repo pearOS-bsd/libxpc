@@ -112,12 +112,13 @@ XPC_EXPORT void xpc_transaction_interrupt_clean_exit(void)
 }
 
 /* ---- os_transaction objects ---- */
-struct os_txn { XPC_HEADER; uint64_t timestamp; char *description; };
+struct os_txn { XPC_HEADER; uint64_t timestamp; char *description; void *ra; };	// ra: the return address of os_transaction_create (libxpc: os_transaction_get_ra)
 
 XPC_EXPORT xpc_object_t os_transaction_create(const char *description)
 {
 	struct os_txn *t = xpc_alloc(XT(transaction), sizeof *t);
 	t->description = strdup(description ? description : "");
+	t->ra = __builtin_return_address(0);
 	pthread_mutex_lock(&lock);
 	begin_locked();
 	pthread_mutex_unlock(&lock);
@@ -136,6 +137,7 @@ XPC_EXPORT const char *os_transaction_get_description(xpc_object_t t) { return (
 XPC_EXPORT char *os_transaction_copy_description(xpc_object_t t) { return strdup(((struct os_txn *)t)->description); }
 XPC_EXPORT uint64_t os_transaction_get_timestamp(xpc_object_t t) { return ((struct os_txn *)t)->timestamp; }
 XPC_EXPORT int os_transaction_needs_more_time(void) { return 0; }
+XPC_EXPORT void *os_transaction_get_ra(xpc_object_t t) { return ((struct os_txn *)t)->ra; }
 
 /* ---- vproc: the old names, decompiled: a vproc transaction is an XPC one; the "handle" is the address of the function ---- */
 XPC_EXPORT void *vproc_transaction_begin(void *vproc) { (void)vproc; xpc_transaction_begin(); return (void *)vproc_transaction_begin; }
@@ -145,3 +147,11 @@ XPC_EXPORT void vproc_standby_end(void *vproc, void *handle) { (void)vproc; (voi
 extern struct xpc_bool_s _xpc_bool_false;
 XPC_EXPORT void *vproc_retain(void *vproc) { (void)vproc; return &_xpc_bool_false; }	// (Apple's library returns the object false)
 XPC_EXPORT void vproc_release(void *vproc) { (void)vproc; }
+
+// libxpc: __vproc_transaction_try_exit: the process ends when no transaction is open
+XPC_EXPORT void _vproc_transaction_try_exit(void)
+{
+	pthread_mutex_lock(&lock);
+	if (count == 0) _exit(0);
+	pthread_mutex_unlock(&lock);
+}

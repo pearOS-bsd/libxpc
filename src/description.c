@@ -67,7 +67,7 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 	} else if (t == XT(double)) {
 		add(b, ": %f", ((struct xpc_num_s *)o)->v.d);
 	} else if (t == XT(date)) {
-		time_t s = ((struct xpc_num_s *)o)->v.i / 1000000000;
+		time_t s = xpc_date_get_value(o) / 1000000000;
 		struct tm tm;
 		char str[64] = "";
 		localtime_r(&s, &tm);
@@ -75,7 +75,7 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 		add(b, " %s (approx)", str);
 	} else if (t == XT(string)) {
 		struct xpc_string_s *s = (void *)o;
-		add(b, " { string cache = 0x0, length = %zu, contents = \"%s\" }", s->len, s->s);
+		add(b, " { string cache = %p, length = %zu, contents = \"%s\" }", (void *)s->cache, s->len, s->s);
 	} else if (t == XT(data)) {
 		struct xpc_data_s *d = (void *)o;
 		add(b, ": { length = %zu bytes, contents = 0x", d->len);
@@ -98,6 +98,24 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 		mach_port_urefs_t urefs = 0;
 		mach_port_get_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, &urefs);
 		add(b, " { name = %u, right = send, urefs = %u }", p, urefs);
+	} else if (t == XT(mach_recv)) {
+		// libxpc: __xpc_mach_recv_desc: the right is looked up in our space
+		mach_port_t p = ((struct xpc_port_s *)o)->port;
+		const char *right;
+		if (p == (mach_port_t)-1) right = "(consumed)";
+		else {
+			mach_port_urefs_t urefs = 0;
+			kern_return_t kr = mach_port_get_refs(mach_task_self(), p, MACH_PORT_RIGHT_RECEIVE, &urefs);
+			right = kr == 0 ? "receive" : kr == 15 ? "(none)" : kr == 17 ? "(consumed)" : "(invalid)";
+		}
+		add(b, " { name = 0x%x, right = %s }", p, right);
+	} else if (t == XT(mach_send_once)) {
+		// libxpc: __xpc_mach_send_once_desc
+		mach_port_t p = ((struct xpc_port_s *)o)->port;
+		mach_port_urefs_t urefs = 0;
+		kern_return_t kr = mach_port_get_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND_ONCE, &urefs);
+		const char *right = kr == 0 ? "send once" : kr == 15 ? "(none)" : kr == 17 ? (mach_port_get_refs(mach_task_self(), p, MACH_PORT_RIGHT_DEAD_NAME, &urefs) == 0 ? "dead-name" : "(invalid)") : "(invalid)";
+		add(b, " { name = 0x%x, right = %s }", p, right);
 	} else if (t == XT(connection)) {
 		add(b, " { connection = %p }", o);
 	} else if (t == XT(rich_error)) {
@@ -131,7 +149,7 @@ static void plain(struct buf *b, xpc_object_t o, int depth, bool clean)
 		add(b, "0x");
 		for (size_t i = 0; i < d->len; i++) add(b, "%02x", ((unsigned char *)d->p)[i]);
 	} else if (t == XT(date)) {
-		time_t s = ((struct xpc_num_s *)o)->v.i / 1000000000;
+		time_t s = xpc_date_get_value(o) / 1000000000;
 		struct tm tm;
 		char str[64] = "";
 		localtime_r(&s, &tm);

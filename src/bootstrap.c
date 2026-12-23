@@ -144,6 +144,48 @@ XPC_EXPORT int xpc_pipe_simpleroutine(xpc_pipe_t x, xpc_object_t msg)
 	if (!t) return EPIPE;
 	return xpc_send(t, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID, msg, 0, 0) ? EPIPE : 0;
 }
+// the same with a routine number (libxpc: __xpc_pipe_interface_routine, __xpc_pipe_interface_routine_async, __xpc_pipe_interface_simpleroutine, xpc_pipe_routine_async)
+XPC_EXPORT int _xpc_pipe_interface_routine(xpc_pipe_t x, int number, xpc_object_t msg, xpc_object_t *reply, uint64_t flags)
+{
+	(void)flags;
+	struct pipe *p = (void *)x;
+	if (!MACH_PORT_VALID(p->port)) return EPIPE;
+	mach_port_t t = pipe_target(p);
+	if (!t) return EPIPE;
+	return routine(t, 0x40000000 | number, msg, reply);
+}
+static int pipe_simple(xpc_pipe_t x, int number, xpc_object_t msg)
+{
+	struct pipe *p = (void *)x;
+	if (!msg || msg->isa != XT(dictionary)) xpc_api_misuse("Messages must be dictionaries.");
+	if (!MACH_PORT_VALID(p->port)) return EPIPE;
+	mach_port_t t = pipe_target(p);
+	if (!t) return EPIPE;
+	return xpc_send(t, MACH_MSG_TYPE_COPY_SEND, 0, 0, XPC_MSGID | number, msg, 0, 0) ? EPIPE : 0;	// measured: the id of a message without a reply is 0x10000000 | routine
+}
+XPC_EXPORT int _xpc_pipe_interface_routine_async(xpc_pipe_t x, int number, xpc_object_t msg, uint32_t flags) { (void)flags; return pipe_simple(x, number, msg); }
+XPC_EXPORT int _xpc_pipe_interface_simpleroutine(xpc_pipe_t x, int number, xpc_object_t msg, uint32_t flags) { (void)flags; return pipe_simple(x, number, msg); }
+XPC_EXPORT int xpc_pipe_routine_async(xpc_pipe_t x, xpc_object_t msg, uint32_t flags) { (void)flags; return pipe_simple(x, 0, msg); }
+// a reply dictionary for a port that was received elsewhere (libxpc: __xpc_dictionary_create_reply_with_port, xpc_pipe_create_reply_from_port)
+XPC_EXPORT xpc_object_t _xpc_dictionary_create_reply_with_port(mach_port_t port)
+{
+	struct xpc_dict_s *r = (void *)xpc_dictionary_create(NULL, NULL, 0);
+	r->reply_port = port;
+	return (xpc_object_t)r;
+}
+XPC_EXPORT xpc_object_t xpc_pipe_create_reply_from_port(mach_port_t port) { return MACH_PORT_VALID(port) ? _xpc_dictionary_create_reply_with_port(port) : NULL; }
+// the reply port of a request, taken out of it (the mach transport only)
+XPC_EXPORT mach_port_t _xpc_dictionary_extract_reply_port(xpc_object_t m)
+{
+	if (!m || m->isa != XT(dictionary)) return MACH_PORT_NULL;
+	struct xpc_dict_s *d = (void *)m;
+	mach_port_t p = d->reply_port;
+	d->reply_port = MACH_PORT_NULL;
+	return p;
+}
+// the remote transport (sim to host) carries a message id of the reply; the mach transport has none
+XPC_EXPORT uint64_t _xpc_dictionary_get_reply_msg_id(xpc_object_t m) { (void)m; return 0; }
+XPC_EXPORT uint64_t _xpc_dictionary_extract_reply_msg_id(xpc_object_t m) { (void)m; return 0; }
 // server side of a pipe: one message from port; EIO for what is not an XPC message (a 'w00t', a notification)
 XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t flags)
 {
@@ -155,7 +197,12 @@ XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t fl
 		mach_port_mod_refs(mach_task_self(), r.ports[0], MACH_PORT_RIGHT_RECEIVE, -1);
 		mach_port_deallocate(mach_task_self(), r.ports[1]);
 	}
-	if (!r.msg || r.msg->isa != XT(dictionary)) return EIO;
+	// measured: Apple's xpc_pipe_receive takes the ids 0x10000000, 0x20000000 (a reply), 0x30000000 and 0x40000000 only; a message with a routine number (0x40000005) is a MIG one, for xpc_pipe_try_receive
+	if (!r.msg || r.msg->isa != XT(dictionary) || (r.id != XPC_MSGID && r.id != XPC_REPLY_MSGID && r.id != 0x30000000 && r.id != 0x40000000)) {
+		if (r.msg) xpc_release(r.msg);
+		if (MACH_PORT_VALID(r.reply)) mach_port_deallocate(mach_task_self(), r.reply);
+		return EIO;
+	}
 	struct xpc_dict_s *d = (void *)r.msg;
 	d->reply_port = r.reply;
 	d->reply_id = r.id;
@@ -557,4 +604,71 @@ XPC_EXPORT void launch_extension_check_in_live_4UIKit(void)
 	xpc_dictionary_set_value(d, "self", xpc_bool_create(true));
 	if (!event_routine(0x2cc, d, &reply) && reply) xpc_release(reply);
 	xpc_release(d);
+}
+
+// One message of a pipe's port that may also be a MIG request (libxpc: xpc_pipe_try_receive): ids 0x10000000 and 0x40000000 are XPC messages (*msg, and the port
+// they came to in *recvp); any other id goes to demux(request, reply) as in a MIG server, and its reply is sent.  maxmsgsz is the size of the reply buffer.
+XPC_EXPORT int xpc_pipe_try_receive(mach_port_t port, xpc_object_t *msg, mach_port_t *recvp, int (*demux)(mach_msg_header_t *, mach_msg_header_t *), mach_msg_size_t maxmsgsz, uint64_t flags)
+{
+	(void)flags;
+	size_t size = maxmsgsz + 0x34;
+	if (size < 0x1000) size = 0x1000;
+	mach_msg_header_t *h = malloc(size);
+	kern_return_t kr;
+	for (;;) {
+		kr = mach_msg(h, MACH_RCV_MSG | MACH_RCV_LARGE | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT), 0, (mach_msg_size_t)size, port, 0, MACH_PORT_NULL);
+		if (kr != MACH_RCV_TOO_LARGE) break;
+		size = h->msgh_size + sizeof(mach_msg_audit_trailer_t);
+		h = realloc(h, size);
+	}
+	if (kr) { free(h); return kr == MACH_RCV_PORT_DIED ? ENOTCONN : EIO; }
+	if (h->msgh_size < 0x18) { mach_msg_destroy(h); free(h); return EINVAL; }
+	if (h->msgh_id == 0x40000000 || h->msgh_id == XPC_MSGID) {
+		mach_port_t local = h->msgh_local_port;
+		struct xpc_received r;
+		xpc_parse_message(h, false, &r);
+		free(h);
+		if (!r.msg || r.msg->isa != XT(dictionary)) { if (r.msg) xpc_release(r.msg); return EINVAL; }
+		struct xpc_dict_s *d = (void *)r.msg;
+		d->reply_port = r.reply;
+		d->reply_id = r.id;
+		d->token = r.token;
+		d->has_token = true;
+		*recvp = local;
+		*msg = r.msg;
+		return 0;
+	}
+	// MIG (libxpc: __xpc_pipe_handle_mig)
+	mach_msg_header_t *reply = calloc(1, maxmsgsz ? maxmsgsz : 0x100);
+	int r = 0;
+	if (!demux(h, reply)) {
+		reply->msgh_remote_port = MACH_PORT_NULL;
+		mach_msg_destroy(h);
+		r = EINVAL;
+	} else {
+		if (!(reply->msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
+			kern_return_t rc = ((kern_return_t *)reply)[8];	// mig_reply_error_t.RetCode
+			if (rc == (kern_return_t)0xfffffecf) reply->msgh_remote_port = MACH_PORT_NULL;	// MIG_NO_REPLY
+			else if (rc != KERN_SUCCESS && (h->msgh_bits & MACH_MSGH_BITS_COMPLEX)) { h->msgh_remote_port = MACH_PORT_NULL; mach_msg_destroy(h); }
+		}
+		if (reply->msgh_remote_port) {
+			kern_return_t k = mach_msg(reply, MACH_SEND_MSG, reply->msgh_size, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+			if (k == MACH_SEND_INVALID_DEST) mach_msg_destroy(reply);
+			else if (k) r = 5;
+		}
+	}
+	free(reply);
+	free(h);
+	return r;
+}
+
+// libxpc: _xpc_receive_mach_msg_validate_hdr (measured over ids, remote ports and dispositions: test/validate_hdr_test.c): only the ids 0x10000000, 0x20000000, 0x30000000
+// and 0x40000000 are valid; the remote port (the reply right of the sender) must be none or a send-once right, for 0x30000000 none
+XPC_EXPORT bool xpc_receive_mach_msg_validate_hdr(mach_msg_header_t *h)
+{
+	uint32_t v = (uint32_t)h->msgh_id + 0xf0000000u;
+	uint32_t cls = (v << 4) | (v >> 28);
+	if (cls == 2) return h->msgh_remote_port == 0;	// 0x30000000
+	if (cls == 0 || cls == 1 || cls == 3) return h->msgh_remote_port == 0 || (h->msgh_bits & 0x1f) == 0x12;	// 0x10000000, 0x20000000, 0x40000000: no right, or a send-once one
+	return false;
 }

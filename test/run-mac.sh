@@ -202,6 +202,65 @@ clang -w -O1 $D/activity_names_test.c -o $T/actn || rc=1
 $T/actn > $T/actn.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/actn > $T/actn.ours 2>&1
 if diff $T/actn.apple $T/actn.ours > $T/diff; then echo "== xpc_activity names: same output as Apple's"; else echo "== xpc_activity names: DIFFERENT"; cat $T/diff; rc=1; fi
+# values: setters, absolute dates, appliers, binprefs, spawn attribute blob, mach right objects, calls that macOS refuses
+clang -w -O0 -fblocks $D/values2_test.c -o $T/values2 || rc=1
+$T/values2 > $T/values2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/values2 > $T/values2.ours 2>/dev/null
+if diff $T/values2.apple $T/values2.ours > $T/diff; then echo "== values2_test: same output as Apple's ($(wc -l < $T/values2.apple | tr -d ' ') lines)"; else echo "== values2_test: DIFFERENT"; cat $T/diff; rc=1; fi
+# questions to launchd: launch_msg, launch_get_service_enabled, vproc*, routines
+clang -w -O0 -fblocks $D/launchd_test.c -o $T/launchd_test || rc=1
+$T/launchd_test > $T/launchd.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/launchd_test > $T/launchd.ours 2>/dev/null
+if diff $T/launchd.apple $T/launchd.ours > $T/diff; then echo "== launchd_test: same output as Apple's ($(wc -l < $T/launchd.apple | tr -d ' ') lines)"; else echo "== launchd_test: DIFFERENT"; cat $T/diff; rc=1; fi
+clang -w -O0 -fblocks $D/launchd2_test.c -o $T/launchd2_test || rc=1
+$T/launchd2_test > $T/launchd2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/launchd2_test > $T/launchd2.ours 2>/dev/null
+if diff $T/launchd2.apple $T/launchd2.ours > $T/diff; then echo "== launchd2_test: same output as Apple's ($(wc -l < $T/launchd2.apple | tr -d ' ') lines)"; else echo "== launchd2_test: DIFFERENT"; cat $T/diff; rc=1; fi
+clang -w -O0 -fblocks $D/system_test.c -o $T/system_test || rc=1
+$T/system_test > $T/system.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/system_test > $T/system.ours 2>/dev/null
+if diff $T/system.apple $T/system.ours > $T/diff; then echo "== system_test: same output as Apple's ($(wc -l < $T/system.apple | tr -d ' ') lines)"; else echo "== system_test: DIFFERENT"; cat $T/diff; rc=1; fi
+clang -w -O0 -fblocks $D/connection2_test.c -o $T/connection2_test || rc=1
+$T/connection2_test > $T/connection2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/connection2_test > $T/connection2.ours 2>/dev/null
+if diff $T/connection2.apple $T/connection2.ours > $T/diff; then echo "== connection2_test: same output as Apple's ($(wc -l < $T/connection2.apple | tr -d ' ') lines)"; else echo "== connection2_test: DIFFERENT"; cat $T/diff; rc=1; fi
+clang -w -O0 -fblocks $D/launchd3_test.c -o $T/launchd3_test || rc=1
+$T/launchd3_test > $T/launchd3.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/launchd3_test > $T/launchd3.ours 2>/dev/null
+if diff $T/launchd3.apple $T/launchd3.ours > $T/diff; then echo "== launchd3_test: same output as Apple's ($(wc -l < $T/launchd3.apple | tr -d ' ') lines)"; else echo "== launchd3_test: DIFFERENT"; cat $T/diff; rc=1; fi
+clang -w -O0 -fblocks $D/der_test.c -o $T/der_test || rc=1
+$T/der_test > $T/der.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/der_test > $T/der.ours 2>/dev/null
+if diff $T/der.apple $T/der.ours > $T/diff; then echo "== der_test: same output as Apple's ($(wc -l < $T/der.apple | tr -d ' ') lines)"; else echo "== der_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/serialization_test.c -o $T/serialization_test || rc=1
+$T/serialization_test > $T/serialization.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/serialization_test > $T/serialization.ours 2>/dev/null
+if diff $T/serialization.apple $T/serialization.ours > $T/diff; then echo "== serialization_test: same output as Apple's ($(wc -l < $T/serialization.apple | tr -d ' ') lines)"; else echo "== serialization_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/string_cache_test.c -o $T/string_cache_test || rc=1
+$T/string_cache_test > $T/string_cache.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/string_cache_test > $T/string_cache.ours 2>/dev/null
+if diff $T/string_cache.apple $T/string_cache.ours > $T/diff; then echo "== string_cache_test: same output as Apple's ($(wc -l < $T/string_cache.apple | tr -d ' ') lines)"; else echo "== string_cache_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/pipe2_test.c -o $T/pipe2_test || rc=1
+$T/pipe2_test > $T/pipe2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/pipe2_test > $T/pipe2.ours 2>/dev/null
+if diff $T/pipe2.apple $T/pipe2.ours > $T/diff; then echo "== pipe2_test: same output as Apple's ($(wc -l < $T/pipe2.apple | tr -d ' ') lines)"; else echo "== pipe2_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/pipe3_test.c -o $T/pipe3_test || rc=1
+$T/pipe3_test > $T/pipe3.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/pipe3_test > $T/pipe3.ours 2>/dev/null
+if diff $T/pipe3.apple $T/pipe3.ours > $T/diff; then echo "== pipe3_test: same output as Apple's ($(wc -l < $T/pipe3.apple | tr -d ' ') lines)"; else echo "== pipe3_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/reply4swift_test.c -o $T/reply4swift_test || rc=1
+$T/reply4swift_test > $T/r4s.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/reply4swift_test > $T/r4s.ours 2>/dev/null
+if diff $T/r4s.apple $T/r4s.ours > $T/diff; then echo "== reply4swift_test: same output as Apple's ($(wc -l < $T/r4s.apple | tr -d ' ') lines)"; else echo "== reply4swift_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 $D/validate_hdr_test.c -o $T/validate_hdr_test || rc=1
+$T/validate_hdr_test > $T/vh.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/validate_hdr_test > $T/vh.ours 2>/dev/null
+if diff $T/vh.apple $T/vh.ours > $T/diff; then echo "== validate_hdr_test: same output as Apple's ($(wc -l < $T/vh.apple | tr -d ' ') lines)"; else echo "== validate_hdr_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+# xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
+clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
+$T/actc > $T/actc.apple 2>&1
+DYLD_LIBRARY_PATH=$T/lib $T/actc > $T/actc.ours 2>&1
+if diff $T/actc.apple $T/actc.ours > $T/diff; then echo "== xpc_activity control: same output as Apple's"; else echo "== xpc_activity control: DIFFERENT"; cat $T/diff; rc=1; fi
 # xpc_track_activity: dirty tracking of the kernel, SIGTERM, the dirty state with a transaction
 clang -w -O1 $D/track_activity_test.c -o $T/trk || rc=1
 $T/trk > $T/trk.apple 2>&1

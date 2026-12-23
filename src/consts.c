@@ -85,3 +85,15 @@ XPC_EXPORT const char *launch_perfcheck_property_endpoint_event = "XPCServiceEnd
 XPC_EXPORT const char *launch_perfcheck_property_endpoint_name = "XPCServiceEndpointName";
 XPC_EXPORT const char *launch_perfcheck_property_endpoint_needs_activation = "XPCServiceEndpointNeedsActivation";
 XPC_EXPORT const char *launch_perfcheck_property_endpoints = "XPCServiceEndpoints";
+
+// The intervals are 64-bit integers in Apple's library (symbols of __TEXT,__const, 8 bytes each; the values in seconds were read from the bytes).
+#define XPC_INTERVAL(n, v) XPC_EXPORT const long long n __attribute__((section("__TEXT,__const"))) = v
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_1_MIN, 60);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_5_MIN, 300);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_15_MIN, 900);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_30_MIN, 1800);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_1_HOUR, 3600);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_4_HOURS, 14400);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_8_HOURS, 28800);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_1_DAY, 86400);
+XPC_INTERVAL(XPC_ACTIVITY_INTERVAL_7_DAYS, 604800);

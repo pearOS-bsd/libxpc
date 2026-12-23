@@ -28,8 +28,8 @@ extern xpc_object_t xpc_int64_create(int64_t v);
 /* ---- API misuse: Apple's library stops the caller with a message ---- */
 void xpc_api_misuse(const char *what)
 {
-	fprintf(stderr, "BUG IN CLIENT OF libxpc: %s\n", what);
-	abort();
+	fprintf(stderr, "BUG IN CLIENT OF libxpc: XPC API Misuse: %s\n", what);
+	__builtin_trap();	// Apple's __xpc_api_misuse ends in ud2 (SIGILL), the message is in the crash info
 }
 #define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
 #define REQUIRE(o, n) do { if (!IS(o, n)) xpc_api_misuse("Given object not of required type."); } while (0)
@@ -123,6 +123,7 @@ XPC_EXPORT void xpc_dictionary_send_reply(xpc_object_t reply)
 XPC_EXPORT double xpc_date_get_value_absolute(xpc_object_t o)
 {
 	if (!IS(o, date)) return 0.0;
+	if (((struct xpc_num_s *)o)->absolute) return ((struct xpc_num_s *)o)->v.d;
 	return (double)((struct xpc_num_s *)o)->v.i / 1000000000.0 - 978307200.0;	// seconds since 2001-01-01
 }
 XPC_EXPORT xpc_object_t xpc_string_create_no_copy(const char *s)
@@ -278,12 +279,47 @@ XPC_EXPORT launch_data_t launch_data_unpack(void *data, size_t size, int *fds, s
 }
 XPC_EXPORT int launch_get_fd(void) { return -1; }
 
-// xpc_dictionary_handoff_reply(original, queue, handler) (libxpc: __xpc_mach_message_request_handoff_reply, decompiled): a request without a reply to give goes to
-// dispatch_async(queue, handler), as here (measured, test/handoff_test.c).  Apple's library hands a request that has a reply port to dispatch_mach_handoff_reply
-// (queue, port, handler), which is for the priority of the waiting sender and which needs the port to belong to a dispatch_mach channel (ours receives with mach_msg: the
-// call killed the process with SIGILL in libdispatch); the handler is dispatched the same way here, and the priority override is NOT done.
-XPC_EXPORT void xpc_dictionary_handoff_reply(xpc_object_t original, dispatch_queue_t queue, dispatch_block_t handler)
+// xpc_dictionary_handoff_reply(original, queue, handler) (libxpc: __xpc_mach_message_request_handoff_reply, decompiled): a request that waits for a reply goes to
+// dispatch_mach_handoff_reply(queue, reply port, handler): the handler runs on the queue after the callout of the channel that delivered the request, and
+// libdispatch lends the priority of the waiting sender to it.  That is legal only inside the callout of a dispatch_mach channel: ours receives connections with one
+// (connection.c); a request that came another way (xpc_pipe_receive, the reply of a message) goes to dispatch_async, as a request without a reply to give does in
+// Apple's library (measured, test/handoff_test.c).
+static mach_port_t handoff_port(xpc_object_t original)
 {
 	if (!original || original->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type.");
-	dispatch_async(queue, handler);
+	struct xpc_dict_s *d = (void *)original;
+	if (!d->conn) xpc_api_misuse("XPC Dictionary is not a message");
+	return d->reply_port;
+}
+XPC_EXPORT void xpc_dictionary_handoff_reply(xpc_object_t original, dispatch_queue_t queue, dispatch_block_t handler)
+{
+	mach_port_t p = handoff_port(original);
+	if (MACH_PORT_VALID(p) && dispatch_mach_can_handoff_4libxpc()) dispatch_mach_handoff_reply(queue, p, handler);
+	else dispatch_async(queue, handler);
+}
+XPC_EXPORT void xpc_dictionary_handoff_reply_f(xpc_object_t original, dispatch_queue_t queue, void *context, dispatch_function_t function)
+{
+	mach_port_t p = handoff_port(original);
+	if (MACH_PORT_VALID(p) && dispatch_mach_can_handoff_4libxpc()) dispatch_mach_handoff_reply_f(queue, p, context, function);
+	else dispatch_async_f(queue, context, function);
+}
+
+// xpc_dictionary_send_reply_4SWIFT(original, reply) (libxpc, decompiled): the reply is sent as it is when it was made by xpc_dictionary_create_reply; a plain dictionary is
+// copied into a reply of the original (Swift builds the reply as a plain dictionary)
+XPC_EXPORT void xpc_dictionary_send_reply_4SWIFT(xpc_object_t original, xpc_object_t reply)
+{
+	extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
+	extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
+	extern void xpc_dictionary_set_value(xpc_object_t, const char *, xpc_object_t);
+	if (!original || original->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type. Given: nil, required: dictionary");
+	struct xpc_dict_s *o = (void *)original;
+	if (!o->conn) xpc_api_misuse("Attempting to merge reply with non-received dictionary");
+	if (!reply || reply->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type. Given: nil, required: dictionary");
+	struct xpc_dict_s *r = (void *)reply;
+	if (!r->reply_id && MACH_PORT_VALID(r->reply_port)) { xpc_dictionary_send_reply(reply); return; }
+	if (!MACH_PORT_VALID(o->reply_port)) xpc_api_misuse("Attempting to send reply dictionary without valid reply port. Did you call xpc_dictionary_create_reply() or XPCDictionary.createReply()?");
+	xpc_object_t nr = xpc_dictionary_create_reply(original);
+	xpc_dictionary_apply(reply, ^bool(const char *k, xpc_object_t v) { xpc_dictionary_set_value(nr, k, v); return true; });
+	xpc_dictionary_send_reply(nr);
+	xpc_release(nr);
 }

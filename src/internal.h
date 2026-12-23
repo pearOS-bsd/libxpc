@@ -19,6 +19,22 @@
 
 #define XPC_EXPORT __attribute__((visibility("default")))
 
+// dispatch_mach (libdispatch's <dispatch/mach_private.h>, which the SDK does not ship): the channel that Apple's libxpc receives with
+typedef struct dispatch_mach_s *dispatch_mach_t;
+typedef struct dispatch_mach_msg_s *dispatch_mach_msg_t;
+typedef unsigned long dispatch_mach_reason_t;
+enum { DISPATCH_MACH_CONNECTED = 1, DISPATCH_MACH_MESSAGE_RECEIVED, DISPATCH_MACH_MESSAGE_SENT, DISPATCH_MACH_MESSAGE_SEND_FAILED, DISPATCH_MACH_MESSAGE_NOT_SENT,
+	DISPATCH_MACH_BARRIER_COMPLETED, DISPATCH_MACH_DISCONNECTED, DISPATCH_MACH_CANCELED };
+typedef void (*dispatch_mach_handler_function_t)(void *context, dispatch_mach_reason_t reason, dispatch_mach_msg_t message, mach_error_t error);
+dispatch_mach_t dispatch_mach_create_f(const char *label, dispatch_queue_t queue, void *context, dispatch_mach_handler_function_t handler);
+void dispatch_mach_connect(dispatch_mach_t dm, mach_port_t receive, mach_port_t send, dispatch_mach_msg_t checkin);
+void dispatch_mach_cancel(dispatch_mach_t dm);
+mach_msg_header_t *dispatch_mach_msg_get_msg(dispatch_mach_msg_t message, size_t *size_ptr);
+void dispatch_mach_handoff_reply(dispatch_queue_t queue, mach_port_t port, dispatch_block_t block);
+bool dispatch_mach_can_handoff_4libxpc(void);
+int dispatch_set_qos_class_fallback(dispatch_object_t object, qos_class_t qos);
+void dispatch_mach_handoff_reply_f(dispatch_queue_t queue, mach_port_t port, void *context, dispatch_function_t function);
+
 typedef struct xpc_obj *xpc_object_t;
 typedef const void *xpc_type_t;
 typedef struct xpc_obj *xpc_connection_t;
@@ -31,7 +47,7 @@ typedef struct xpc_obj *xpc_pipe_t;
 	X(data, 0x8000) X(string, 0x9000) X(uuid, 0xa000) X(fd, 0xb000) X(shmem, 0xc000) X(mach_send, 0xd000) X(array, 0xe000) \
 	X(dictionary, 0xf000) X(error, 0x10000) X(connection, 0x11000) X(endpoint, 0x12000) X(serializer, 0x13000) X(pipe, 0x14000) \
 	X(mach_recv, 0x15000) X(bundle, 0x16000) X(service, 0x17000) X(service_instance, 0x18000) X(activity, 0x19000) X(file_transfer, 0x1a000) \
-	X(transaction, 0) X(event_publisher, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
+	X(mach_send_once, 0) X(string_cache, 0) X(transaction, 0) X(event_publisher, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
 
 struct objc_class;
 #define DECLCLS(n, id) extern struct objc_class OBJC_CLASS_$_OS_xpc_##n;
@@ -46,9 +62,9 @@ XPC_CLASSES(DECLCLS)
 struct xpc_obj { XPC_HEADER; };
 struct xpc_rich_error_s { XPC_HEADER; bool can_retry; size_t len; char *s; };	// libxpc: _xpc_rich_error_create_no_copy
 struct xpc_bool_s { XPC_HEADER; bool v; };
-struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; };	// int64, uint64, double, date, pointer
-struct xpc_data_s { XPC_HEADER; void *p; size_t len; };
-struct xpc_string_s { XPC_HEADER; char *s; size_t len; bool borrowed; };	// borrowed: xpc_string_create_no_copy
+struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; bool absolute; };	// absolute: a date that is seconds since 2001 (a double)	// int64, uint64, double, date, pointer
+struct xpc_data_s { XPC_HEADER; void *p; size_t len; size_t set_len; bool is_set; };
+struct xpc_string_s { XPC_HEADER; char *s; size_t len; bool borrowed; struct xpc_cache_s *cache; };	// borrowed: xpc_string_create_no_copy
 struct xpc_uuid_s { XPC_HEADER; unsigned char u[16]; };
 struct xpc_port_s { XPC_HEADER; mach_port_t port; };					// fd (a fileport), mach_send, mach_recv, endpoint
 struct xpc_shmem_s { XPC_HEADER; mach_port_t port; uint64_t size; void *region; };
@@ -64,6 +80,9 @@ struct xpc_dict_s {
 	audit_token_t token; bool has_token;
 };
 
+struct xpc_cache_s;
+void xpc_string_cache_forget(struct xpc_string_s *s);
+void xpc_string_cache_dispose(xpc_object_t o);	// strcache.c: a cached string is going away
 // object.m
 void *xpc_alloc(xpc_type_t cls, size_t size);
 void xpc_dispose_contents(xpc_object_t o);
@@ -80,6 +99,7 @@ xpc_object_t xpc_int64_create(int64_t v);
 xpc_object_t xpc_uint64_create(uint64_t v);
 xpc_object_t xpc_double_create(double v);
 xpc_object_t xpc_date_create(int64_t v);
+int64_t xpc_date_get_value(xpc_object_t o);
 xpc_object_t xpc_data_create(const void *p, size_t n);
 xpc_object_t xpc_string_create(const char *s);
 xpc_object_t xpc_uuid_create(const unsigned char u[16]);
@@ -117,6 +137,7 @@ int xpc_send(mach_port_t dest, mach_msg_type_name_t dest_disp, mach_port_t reply
 // receives one message; returns a mach_msg_return_t. *msg is NULL for messages without an XPC payload (the caller looks at *id).
 struct xpc_received { mach_msg_id_t id; xpc_object_t msg; mach_port_t reply; audit_token_t token; mach_port_t ports[2]; int nports; };
 kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeout_t timeout, struct xpc_received *out);
+kern_return_t xpc_parse_message(mach_msg_header_t *h, bool owned, struct xpc_received *out);	// a message that is already received (dispatch_mach)
 
 // connection.c
 void xpc_connection_cancel(xpc_connection_t c);

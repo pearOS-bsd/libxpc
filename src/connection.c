@@ -36,7 +36,7 @@ struct conn {
 	mach_port_t send;		// client and peer: send right to the other side's receive port
 	mach_port_t recv;		// our receive port
 	mach_port_t service;		// client: send right of the listener's port
-	dispatch_source_t source;
+	dispatch_mach_t source;		// the channel that receives on c->recv (Apple's libxpc: dispatch_mach)
 	bool activated, cancelled, invalid_told;
 	void *context;
 	void (*finalizer)(void *);
@@ -56,6 +56,14 @@ struct conn {
 	xpc_object_t peer_req;		// xpc_connection_set_peer_requirement: every message is checked against it; a listener passes it to its peers
 	audit_token_t req_ok;		// the last sender that met it (Apple keeps a map of pid and pid version)
 	bool req_ok_valid;
+	struct conn *parent;		// a peer: the listener that made it (not retained; Apple's 0x88)
+	bool termination_imminent;	// xpc_connection_enable_termination_imminent_event
+	int sim_mode;			// xpc_connection_enable_sim2host_4sim: 2
+	void *distorter;		// xpc_connection_set_distorter (a block)
+	void *binprefs;			// xpc_connection_set_instance_binpref
+	qos_class_t qos_floor, qos_fallback;	// applied to the channel when it is made (Apple sets them on its dispatch_mach, which is inactive until connected)
+	int qos_relpri;
+	xpc_object_t bootstrap[2];	// xpc_connection_set_bootstrap
 };
 #define C(x) ((struct conn *)(x))
 #define OBJ(x) ((xpc_object_t)(x))
@@ -113,9 +121,9 @@ static void fail_pending(struct conn *c, xpc_object_t error);
 static void drop_ports(struct conn *c)
 {
 	if (c->source) {
-		dispatch_source_t s = c->source;
+		dispatch_mach_t s = c->source;
 		c->source = NULL;
-		dispatch_source_cancel(s);	// its cancel handler destroys the receive right
+		dispatch_mach_cancel(s);	// the event DISPATCH_MACH_CANCELED destroys the receive right
 		dispatch_release(s);
 	} else {
 		destroy_receive(c->recv);
@@ -173,14 +181,11 @@ static bool trace_on(void) { static int t = -1; if (t < 0) t = getenv("PEAR_XPC_
 #define TRACE(...) do { if (trace_on()) { fprintf(stderr, "libxpc[%d]: ", getpid()); fprintf(stderr, __VA_ARGS__); } } while (0)
 
 static bool peer_allowed(struct conn *c, struct xpc_received *r);
-static void on_receive(struct conn *c, mach_port_t port)
+// one message of the channel of c, on the queue of c and inside the callout of the channel: a handler that calls xpc_dictionary_handoff_reply is in the context that
+// libdispatch needs for it
+static void on_message(struct conn *c, mach_port_t port, struct xpc_received r)
 {
-	for (;;) {
-		struct xpc_received r;
-		pthread_mutex_lock(&c->lock);
-		bool live = !c->cancelled && c->recv == port;
-		pthread_mutex_unlock(&c->lock);
-		if (!live || xpc_recv(port, MACH_RCV_TIMEOUT, 0, &r)) return;
+	{
 		TRACE("kind %d port %x received id %#x ports %zu msg %p\n", c->kind, port, r.id, (size_t)r.nports, (void *)r.msg);
 		bool listener = c->kind == LISTENER_NAMED || c->kind == LISTENER_ANON;
 		if (r.id == XPC_HANDSHAKE_MSGID && r.nports == 2) {
@@ -279,24 +284,47 @@ static bool peer_allowed(struct conn *c, struct xpc_received *r)
 	return ok;
 }
 
-// with the lock held: the receive source of c->recv
+// The channel on the receive right (dispatch_mach_create_f, dispatch_mach_connect): its handler is called on the queue of the connection for every message.
+struct chan { struct conn *c; mach_port_t port; };
+static void mach_event(void *ctx, dispatch_mach_reason_t reason, dispatch_mach_msg_t dmsg, mach_error_t error)
+{
+	struct chan *ch = ctx;
+	struct conn *c = ch->c;
+	(void)error;
+	if (reason == DISPATCH_MACH_MESSAGE_RECEIVED) {
+		mach_msg_header_t *h = dispatch_mach_msg_get_msg(dmsg, NULL);
+		pthread_mutex_lock(&c->lock);
+		bool live = !c->cancelled && c->recv == ch->port;
+		pthread_mutex_unlock(&c->lock);
+		if (!live) { mach_msg_destroy(h); return; }
+		struct xpc_received r;
+		xpc_parse_message(h, false, &r);
+		on_message(c, ch->port, r);
+	} else if (reason == DISPATCH_MACH_CANCELED) {
+		destroy_receive(ch->port);
+		_os_object_release(c);
+		free(ch);
+	}
+}
+
+// with the lock held: the channel that receives on c->recv
 static void listen_locked(struct conn *c)
 {
-	mach_port_t port = c->recv;
-	dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, c->q);
+	struct chan *ch = malloc(sizeof *ch);
+	ch->c = c;
+	ch->port = c->recv;
+	dispatch_mach_t dm = dispatch_mach_create_f("com.apple.xpc.connection", c->q, ch, mach_event);
 	_os_object_retain(c);
-	dispatch_source_set_event_handler(s, ^{ on_receive(c, port); });
-	dispatch_source_set_cancel_handler(s, ^{
-		destroy_receive(port);
-		_os_object_release(c);
-	});
-	c->source = s;
-	dispatch_activate(s);
+	c->source = dm;
+	if (c->qos_floor) dispatch_set_qos_class_floor((dispatch_object_t)dm, c->qos_floor, c->qos_relpri);
+	if (c->qos_fallback) dispatch_set_qos_class_fallback((dispatch_object_t)dm, c->qos_fallback);
+	dispatch_mach_connect(dm, ch->port, MACH_PORT_NULL, NULL);
 }
 
 static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_t send)
 {
 	struct conn *p = conn_new(PEER, listener->name, NULL);
+	p->parent = listener;
 	p->recv = recv;
 	p->send = send;
 	pthread_mutex_lock(&listener->lock);
@@ -484,6 +512,9 @@ void xpc_connection_dispose(xpc_connection_t x)
 	destroy_receive(c->recv);
 	if (c->handler) Block_release(c->handler);
 	if (c->peer_req) xpc_release(c->peer_req);
+	if (c->distorter) Block_release(c->distorter);
+	free(c->binprefs);
+	for (int i = 0; i < 2; i++) if (c->bootstrap[i]) xpc_release(c->bootstrap[i]);
 	if (!c->activated) dispatch_resume(c->sendq);
 	dispatch_release(c->sendq);
 	dispatch_release(c->q);
@@ -917,3 +948,119 @@ XPC_EXPORT void xpc_connection_set_peer_requirement(xpc_connection_t x, xpc_obje
 	if (twice) xpc_api_misuse("xpc_connection_set_peer_* family must be called no more than once on a given connection");
 }
 bool xpc_connection_has_peer_requirement(xpc_connection_t x) { return C(x)->peer_req != NULL; }
+
+/* ---- names that were stubs (round 5, agent E): decompiled in Apple's libxpc, measured with test/connection2_test.c ---- */
+extern xpc_object_t xpc_dictionary_create(const char *const *, const xpc_object_t *, size_t);
+extern xpc_connection_t xpc_connection_create_from_endpoint(xpc_endpoint_t);
+extern int xpc_launchd_routine(int, xpc_object_t, xpc_object_t *);
+extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *);
+extern const unsigned char *xpc_dictionary_get_uuid(xpc_object_t, const char *);
+extern void xpc_binprefs_add(void *, int, int);
+extern void *xpc_binprefs_copy(const void *);
+extern uint32_t xpc_binprefs_count(const void *);
+
+static void require_connection(xpc_object_t x)
+{
+	if (!x || x->isa != XT(connection)) {
+		char buf[256];
+		snprintf(buf, sizeof buf, "Given object not of required type. Given: %s, required: %s", xpc_type_get_name(x ? x->isa : NULL), xpc_type_get_name(XT(connection)));
+		xpc_api_misuse(buf);
+	}
+}
+XPC_EXPORT mach_port_t _xpc_connection_get_recvp_4test(xpc_connection_t x) { return C(x)->recv; }
+XPC_EXPORT xpc_connection_t _xpc_connection_get_parent_4test(xpc_connection_t x) { return OBJ(C(x)->parent); }
+XPC_EXPORT uint64_t xpc_connection_get_filter_policy_id_4test(xpc_connection_t x)
+{
+	if (C(x)->kind != PEER) xpc_api_misuse("Only peer connections have a filter policy");
+	return 0;
+}
+XPC_EXPORT void xpc_connection_set_qos_class_floor(xpc_connection_t x, qos_class_t qos, int relpri)
+{
+	require_connection(x);
+	C(x)->qos_floor = qos;
+	C(x)->qos_relpri = relpri;
+}
+XPC_EXPORT void xpc_connection_set_qos_class_fallback(xpc_connection_t x, qos_class_t qos)
+{
+	require_connection(x);
+	C(x)->qos_fallback = qos;
+}
+XPC_EXPORT void xpc_connection_enable_termination_imminent_event(xpc_connection_t x)
+{
+	require_connection(x);
+	if (C(x)->activated) xpc_api_misuse("Attempt to enable termination-imminent event on a live connection.");
+	C(x)->termination_imminent = true;
+}
+XPC_EXPORT void xpc_connection_enable_sim2host_4sim(xpc_connection_t x)
+{
+	require_connection(x);
+	if (C(x)->activated) xpc_api_misuse("Attempt to change the sim-to-host mode on a live connection.");
+	C(x)->sim_mode = 2;
+}
+XPC_EXPORT void xpc_connection_set_distorter(xpc_connection_t x, void *block)
+{
+	require_connection(x);
+	if (C(x)->distorter) Block_release(C(x)->distorter);
+	C(x)->distorter = Block_copy(block);
+}
+XPC_EXPORT void xpc_connection_set_instance_binpref(xpc_connection_t x, void *binprefs)
+{
+	struct conn *c = C(x);
+	if (c->activated) xpc_api_misuse("Attempt to set instance binpref on a live connection.");
+	if (c->kind == LISTENER_NAMED || c->kind == LISTENER_ANON) xpc_api_misuse("Attempt to set instance binpref on a listening connection.");
+	if (c->kind == CLIENT_NAMED) xpc_api_misuse("Attempt to set instance binpref on a MachService connection.");
+	unsigned char zero[16] = { 0 };
+	if (!memcmp(c->instance, zero, 16)) xpc_api_misuse("Attempt to set binpref on a connection without instance uuid.");
+	c->binprefs = xpc_binprefs_copy(binprefs);
+	if (xpc_binprefs_count(c->binprefs) < 4) xpc_binprefs_add(c->binprefs, -1, -1);
+}
+// the instance of the service that a peer connection talks to (libxpc: __xpc_get_service_instance: launchd service routine 0x2d0 by pid)
+static bool service_instance_of_pid(int pid, unsigned char *uuid)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_int64(d, "pid", pid);
+	int err = xpc_launchd_routine(0x2d0, d, &reply);
+	xpc_release(d);
+	if (err) return false;
+	const unsigned char *u = xpc_dictionary_get_uuid(reply, "instance");
+	if (u) memcpy(uuid, u, 16);
+	xpc_release(reply);
+	return u != NULL;
+}
+XPC_EXPORT bool xpc_connection_get_peer_instance(xpc_connection_t x, unsigned char *uuid)
+{
+	require_connection(x);
+	if (C(x)->kind != PEER) xpc_api_misuse("xpc_connection_get_peer_instance() must be called on a peer connection.");
+	return service_instance_of_pid((int)C(x)->token.val[5], uuid);
+}
+XPC_EXPORT bool xpc_get_instance(unsigned char *uuid) { return service_instance_of_pid(getpid(), uuid); }
+XPC_EXPORT void xpc_connection_set_bootstrap(xpc_connection_t x, xpc_object_t a, xpc_object_t b)
+{
+	struct conn *c = C(x);
+	xpc_retain(a);
+	xpc_retain(b);
+	pthread_mutex_lock(&c->lock);
+	if (c->bootstrap[0]) xpc_release(c->bootstrap[0]);
+	if (c->bootstrap[1]) xpc_release(c->bootstrap[1]);
+	c->bootstrap[0] = a;
+	c->bootstrap[1] = b;
+	pthread_mutex_unlock(&c->lock);
+}
+XPC_EXPORT xpc_object_t xpc_endpoint_create_bs_from_port(mach_port_t p)
+{
+	if (!MACH_PORT_VALID(p)) xpc_api_misuse("Cannot create endpoint from invalid mach port.");
+	struct xpc_port_s *o = xpc_alloc(XT(endpoint), sizeof *o);
+	o->port = p;
+	return OBJ(o);
+}
+XPC_EXPORT xpc_object_t xpc_endpoint_create_mach_port_4sim(mach_port_t p) { return xpc_endpoint_create_bs_from_port(p); }
+XPC_EXPORT mach_port_t xpc_endpoint_copy_listener_port_4sim(xpc_endpoint_t e)
+{
+	mach_port_t p = ((struct xpc_port_s *)e)->port;
+	if (!MACH_PORT_VALID(p)) return MACH_PORT_DEAD;
+	kern_return_t kr = mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_SEND, 1);
+	return kr == KERN_SUCCESS ? p : MACH_PORT_DEAD;
+}
+
+int xpc_connection_peer_pid(xpc_connection_t x) { struct conn *c = C(x); return c->kind == PEER ? (int)c->token.val[5] : 0; }
+mach_port_t xpc_connection_service_port(xpc_connection_t x) { struct conn *c = C(x); return c->kind == CLIENT_NAMED || c->kind == CLIENT_ENDPOINT ? c->service : MACH_PORT_NULL; }

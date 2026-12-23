@@ -55,7 +55,7 @@ static void put_value(struct out *o, xpc_object_t v)
 		put32(o, ((struct xpc_bool_s *)v)->v);
 	} else if (t == XT(int64) || t == XT(uint64) || t == XT(double) || t == XT(date)) {
 		put32(o, t == XT(int64) ? 0x3000 : t == XT(uint64) ? 0x4000 : t == XT(double) ? 0x5000 : 0x7000);
-		put64(o, ((struct xpc_num_s *)v)->v.u);
+		put64(o, t == XT(date) ? (uint64_t)xpc_date_get_value(v) : ((struct xpc_num_s *)v)->v.u);
 	} else if (t == XT(data)) {
 		struct xpc_data_s *d = (void *)v;
 		if (d->len > UINT32_MAX) { o->failed = true; return; }
@@ -272,6 +272,12 @@ static xpc_object_t get_value(struct in *s)
 		if (s->failed || len > (size_t)(s->end - s->p)) { s->failed = true; break; }
 		uint32_t count = get32(s);
 		r = type == 0xe000 ? xpc_array_create(NULL, 0) : xpc_dictionary_create(NULL, NULL, 0);
+		if (type == 0xe000 && count > 0 && count <= len) {	// measured: a deserialized array has the capacity of its count
+			struct xpc_array_s *a = (void *)r;
+			a->cap = count;
+			a->v = realloc(a->v, count * sizeof *a->v);
+			if (!a->v) abort();
+		}
 		for (uint32_t i = 0; i < count && !s->failed; i++) {
 			const char *key = NULL;
 			if (type == 0xf000) {
@@ -309,6 +315,15 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 		h = realloc(h, size);
 	}
 	if (kr) { free(h); return kr; }
+	return xpc_parse_message(h, true, out);
+}
+
+// reads a received message (header, body and an audit trailer).  The rights and memory of the message are taken; owned: h is freed here
+// (a message of a dispatch_mach channel belongs to its dispatch_mach_msg object, which frees it).
+kern_return_t xpc_parse_message(mach_msg_header_t *h, bool owned, struct xpc_received *out)
+{
+	memset(out, 0, sizeof *out);
+#define FREE_H() do { if (owned) free(h); } while (0)
 	out->id = h->msgh_id;
 	mach_msg_audit_trailer_t *tr = (void *)((char *)h + ((h->msgh_size + 3) & ~3u));
 	out->token = tr->msgh_audit;
@@ -344,7 +359,7 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 			out->ports[1] = ports[1].name;
 			out->nports = 2;
 		}
-		free(h);
+		FREE_H();
 		return KERN_SUCCESS;
 	}
 	const uint8_t *body = ool ? ool : (const uint8_t *)h + off;
@@ -366,10 +381,47 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 	}
 	if (ool) vm_deallocate(mach_task_self(), (vm_address_t)ool, ool_size);
 	if (MACH_PORT_VALID(h->msgh_remote_port)) mach_port_deallocate(mach_task_self(), h->msgh_remote_port);
-	free(h);
+	FREE_H();
 	return KERN_SUCCESS;
 foreign:
 	mach_msg_destroy(h);
-	free(h);
+	FREE_H();
 	return KERN_SUCCESS;
 }
+
+/* ---- xpc_make_serialization, xpc_create_from_serialization: the body of a message with the magic 0x42133742 (Apple's graph serializer; measured: test/serialization_test.c) ---- */
+#define XPC_SERIALIZATION_MAGIC 0x42133742u
+static bool contains_ool(xpc_object_t v, int depth)
+{
+	xpc_type_t t = v->isa;
+	if (depth > 512) return true;
+	if (t == XT(fd) || t == XT(shmem) || t == XT(mach_send) || t == XT(mach_recv) || t == XT(mach_send_once) || t == XT(endpoint) || t == XT(connection)) return true;
+	if (t == XT(array)) { struct xpc_array_s *a = (void *)v; for (size_t i = 0; i < a->n; i++) if (contains_ool(a->v[i], depth + 1)) return true; }
+	else if (t == XT(dictionary)) { struct xpc_dict_s *d = (void *)v; for (size_t i = 0; i < d->n; i++) if (contains_ool(d->e[i].val, depth + 1)) return true; }
+	return false;
+}
+XPC_EXPORT void *xpc_make_serialization_with_ool(xpc_object_t obj, size_t *size, void *ool)
+{
+	if (ool || contains_ool(obj, 0)) return NULL;	// rights and descriptors have no place in plain bytes; Apple hands them to the "ool" context, which is not supported here
+	struct out o = { 0 };
+	put32(&o, XPC_SERIALIZATION_MAGIC);
+	put32(&o, XPC_WIRE_VERSION);
+	put_value(&o, obj);
+	if (o.failed || o.nports) { free(o.p); free(o.ports); return NULL; }
+	free(o.ports);
+	*size = o.n;
+	return o.p;
+}
+XPC_EXPORT void *xpc_make_serialization(xpc_object_t obj, size_t *size) { return xpc_make_serialization_with_ool(obj, size, NULL); }
+XPC_EXPORT xpc_object_t xpc_create_from_serialization_with_ool(const void *data, size_t size, void *a, void *b, void *c)
+{
+	(void)a; (void)b; (void)c;
+	uint32_t magic[2] = { 0, 0 };
+	if (!data || size < 8) return NULL;
+	memcpy(magic, data, 8);
+	if (magic[0] != XPC_SERIALIZATION_MAGIC || magic[1] != XPC_WIRE_VERSION) return NULL;
+	struct in s = { (const uint8_t *)data + 8, (const uint8_t *)data + size, NULL, 0, 0, false, 0 };
+	return get_value(&s);
+}
+XPC_EXPORT xpc_object_t xpc_create_from_serialization(const void *data, size_t size) { return xpc_create_from_serialization_with_ool(data, size, NULL, NULL, NULL); }
+XPC_EXPORT xpc_object_t xpc_create_from_serialization_with_string_cache(const void *data, size_t size, void *cache) { (void)cache; return xpc_create_from_serialization_with_ool(data, size, NULL, NULL, NULL); }

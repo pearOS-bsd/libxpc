@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Values: scalars, data, strings, uuid, ports, shared memory, arrays and dictionaries, with copy, equality and hash.
 #include "internal.h"
+#include <math.h>
 #include <Block.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -32,6 +33,8 @@ XPC_EXPORT const char *xpc_type_get_name(xpc_type_t t)
 {
 	if (t == XT(mach_send)) return "mach send right";
 	if (t == XT(mach_recv)) return "mach receive right";
+	if (t == XT(mach_send_once)) return "mach send once right";
+	if (t == XT(string_cache)) return "string cache";
 	// measured on macOS 26: a rich error is a type with a name; sessions, listeners and peer requirements are extension types without one
 	// (_xpc_type_get_name: "<unknown>" when __xpc_get_extension_type_vtable finds none)
 	if (t == XT(rich_error)) return "rich error";
@@ -56,7 +59,17 @@ XPC_EXPORT bool xpc_bool_get_value(xpc_object_t o) { return IS(o, bool) && ((str
 SCALAR(int64, int64, int64_t, i)
 SCALAR(uint64, uint64, uint64_t, u)
 SCALAR(double, double, double, d)
-SCALAR(date, date, int64_t, i)
+XPC_EXPORT xpc_object_t xpc_date_create(int64_t v) { struct xpc_num_s *o = num(XT(date)); o->v.i = v; return (xpc_object_t)o; }
+// an absolute date (xpc_date_create_absolute) is seconds since 2001 as a double: nanoseconds since 1970, 0 when they do not fit (libxpc: xpc_date_get_value)
+XPC_EXPORT int64_t xpc_date_get_value(xpc_object_t o)
+{
+	if (!IS(o, date)) return 0;
+	struct xpc_num_s *d = (struct xpc_num_s *)o;
+	if (!d->absolute) return d->v.i;
+	double ns = (d->v.d + 978307200.0) * 1000000000.0;
+	if (fabs(ns) > 9.223372036854776e+18) return 0;
+	return (int64_t)ns;
+}
 XPC_EXPORT xpc_object_t xpc_date_create_from_current(void)
 {
 	struct timeval tv;
@@ -501,7 +514,8 @@ ERRSTR(peer_code_signing_requirement, "Peer Forbidden")
 void xpc_dispose_contents(xpc_object_t o)
 {
 	if (IS(o, data)) free(((struct xpc_data_s *)o)->p);
-	else if (IS(o, string)) { if (!((struct xpc_string_s *)o)->borrowed) free(((struct xpc_string_s *)o)->s); }
+	else if (IS(o, string_cache)) xpc_string_cache_dispose(o);
+	else if (IS(o, string)) { if (((struct xpc_string_s *)o)->cache) xpc_string_cache_forget((struct xpc_string_s *)o); if (!((struct xpc_string_s *)o)->borrowed) free(((struct xpc_string_s *)o)->s); }
 	else if (IS(o, fd) || IS(o, mach_send) || IS(o, endpoint)) {
 		mach_port_t p = ((struct xpc_port_s *)o)->port;
 		if (MACH_PORT_VALID(p)) mach_port_deallocate(mach_task_self(), p);
