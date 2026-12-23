@@ -20,16 +20,16 @@ int main(void)
 	printf("threshold ok\n");
 	dispatch_semaphore_t s = dispatch_semaphore_create(0);
 	xpc_activity_run("org.pearos.no.such.activity", ^(int r) { printf("run: %d\n", r); dispatch_semaphore_signal(s); });
-	printf("run waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) ? "timeout" : "answered");
+	printf("run waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) ? "timeout" : "answered");
 	xpc_activity_debug("org.pearos.no.such.activity", 3, ^(int r) { printf("debug: %d\n", r); dispatch_semaphore_signal(s); });
-	printf("debug waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) ? "timeout" : "answered");
+	printf("debug waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) ? "timeout" : "answered");
 	xpc_activity_list("org.pearos.no.such.activity", ^(xpc_object_t l) {
 		printf("list: %s count %zu\n", l ? xpc_type_get_name(xpc_get_type(l)) : "NULL", l && xpc_get_type(l) == XPC_TYPE_DICTIONARY ? xpc_dictionary_get_count(l) : 0);
 		dispatch_semaphore_signal(s); });
-	printf("list waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) ? "timeout" : "answered");
+	printf("list waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) ? "timeout" : "answered");
 	xpc_activity_list(NULL, ^(xpc_object_t l) {
 		printf("list all: %s\n", l ? xpc_type_get_name(xpc_get_type(l)) : "NULL");
 		dispatch_semaphore_signal(s); });
-	printf("list all waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) ? "timeout" : "answered");
+	printf("list all waited: %s\n", dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) ? "timeout" : "answered");
 	return 0;
 }

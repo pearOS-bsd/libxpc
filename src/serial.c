@@ -309,6 +309,15 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 		h = realloc(h, size);
 	}
 	if (kr) { free(h); return kr; }
+	return xpc_parse_message(h, true, out);
+}
+
+// reads a received message (header, body and an audit trailer).  The rights and memory of the message are taken; owned: h is freed here
+// (a message of a dispatch_mach channel belongs to its dispatch_mach_msg object, which frees it).
+kern_return_t xpc_parse_message(mach_msg_header_t *h, bool owned, struct xpc_received *out)
+{
+	memset(out, 0, sizeof *out);
+#define FREE_H() do { if (owned) free(h); } while (0)
 	out->id = h->msgh_id;
 	mach_msg_audit_trailer_t *tr = (void *)((char *)h + ((h->msgh_size + 3) & ~3u));
 	out->token = tr->msgh_audit;
@@ -344,7 +353,7 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 			out->ports[1] = ports[1].name;
 			out->nports = 2;
 		}
-		free(h);
+		FREE_H();
 		return KERN_SUCCESS;
 	}
 	const uint8_t *body = ool ? ool : (const uint8_t *)h + off;
@@ -366,10 +375,10 @@ kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeou
 	}
 	if (ool) vm_deallocate(mach_task_self(), (vm_address_t)ool, ool_size);
 	if (MACH_PORT_VALID(h->msgh_remote_port)) mach_port_deallocate(mach_task_self(), h->msgh_remote_port);
-	free(h);
+	FREE_H();
 	return KERN_SUCCESS;
 foreign:
 	mach_msg_destroy(h);
-	free(h);
+	FREE_H();
 	return KERN_SUCCESS;
 }

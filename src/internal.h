@@ -19,6 +19,21 @@
 
 #define XPC_EXPORT __attribute__((visibility("default")))
 
+// dispatch_mach (libdispatch's <dispatch/mach_private.h>, which the SDK does not ship): the channel that Apple's libxpc receives with
+typedef struct dispatch_mach_s *dispatch_mach_t;
+typedef struct dispatch_mach_msg_s *dispatch_mach_msg_t;
+typedef unsigned long dispatch_mach_reason_t;
+enum { DISPATCH_MACH_CONNECTED = 1, DISPATCH_MACH_MESSAGE_RECEIVED, DISPATCH_MACH_MESSAGE_SENT, DISPATCH_MACH_MESSAGE_SEND_FAILED, DISPATCH_MACH_MESSAGE_NOT_SENT,
+	DISPATCH_MACH_BARRIER_COMPLETED, DISPATCH_MACH_DISCONNECTED, DISPATCH_MACH_CANCELED };
+typedef void (*dispatch_mach_handler_function_t)(void *context, dispatch_mach_reason_t reason, dispatch_mach_msg_t message, mach_error_t error);
+dispatch_mach_t dispatch_mach_create_f(const char *label, dispatch_queue_t queue, void *context, dispatch_mach_handler_function_t handler);
+void dispatch_mach_connect(dispatch_mach_t dm, mach_port_t receive, mach_port_t send, dispatch_mach_msg_t checkin);
+void dispatch_mach_cancel(dispatch_mach_t dm);
+mach_msg_header_t *dispatch_mach_msg_get_msg(dispatch_mach_msg_t message, size_t *size_ptr);
+void dispatch_mach_handoff_reply(dispatch_queue_t queue, mach_port_t port, dispatch_block_t block);
+bool dispatch_mach_can_handoff_4libxpc(void);
+void dispatch_mach_handoff_reply_f(dispatch_queue_t queue, mach_port_t port, void *context, dispatch_function_t function);
+
 typedef struct xpc_obj *xpc_object_t;
 typedef const void *xpc_type_t;
 typedef struct xpc_obj *xpc_connection_t;
@@ -117,6 +132,7 @@ int xpc_send(mach_port_t dest, mach_msg_type_name_t dest_disp, mach_port_t reply
 // receives one message; returns a mach_msg_return_t. *msg is NULL for messages without an XPC payload (the caller looks at *id).
 struct xpc_received { mach_msg_id_t id; xpc_object_t msg; mach_port_t reply; audit_token_t token; mach_port_t ports[2]; int nports; };
 kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeout_t timeout, struct xpc_received *out);
+kern_return_t xpc_parse_message(mach_msg_header_t *h, bool owned, struct xpc_received *out);	// a message that is already received (dispatch_mach)
 
 // connection.c
 void xpc_connection_cancel(xpc_connection_t c);

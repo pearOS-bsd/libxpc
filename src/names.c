@@ -278,12 +278,27 @@ XPC_EXPORT launch_data_t launch_data_unpack(void *data, size_t size, int *fds, s
 }
 XPC_EXPORT int launch_get_fd(void) { return -1; }
 
-// xpc_dictionary_handoff_reply(original, queue, handler) (libxpc: __xpc_mach_message_request_handoff_reply, decompiled): a request without a reply to give goes to
-// dispatch_async(queue, handler), as here (measured, test/handoff_test.c).  Apple's library hands a request that has a reply port to dispatch_mach_handoff_reply
-// (queue, port, handler), which is for the priority of the waiting sender and which needs the port to belong to a dispatch_mach channel (ours receives with mach_msg: the
-// call killed the process with SIGILL in libdispatch); the handler is dispatched the same way here, and the priority override is NOT done.
-XPC_EXPORT void xpc_dictionary_handoff_reply(xpc_object_t original, dispatch_queue_t queue, dispatch_block_t handler)
+// xpc_dictionary_handoff_reply(original, queue, handler) (libxpc: __xpc_mach_message_request_handoff_reply, decompiled): a request that waits for a reply goes to
+// dispatch_mach_handoff_reply(queue, reply port, handler): the handler runs on the queue after the callout of the channel that delivered the request, and
+// libdispatch lends the priority of the waiting sender to it.  That is legal only inside the callout of a dispatch_mach channel: ours receives connections with one
+// (connection.c); a request that came another way (xpc_pipe_receive, the reply of a message) goes to dispatch_async, as a request without a reply to give does in
+// Apple's library (measured, test/handoff_test.c).
+static mach_port_t handoff_port(xpc_object_t original)
 {
 	if (!original || original->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type.");
-	dispatch_async(queue, handler);
+	struct xpc_dict_s *d = (void *)original;
+	if (!d->conn) xpc_api_misuse("XPC Dictionary is not a message");
+	return d->reply_port;
+}
+XPC_EXPORT void xpc_dictionary_handoff_reply(xpc_object_t original, dispatch_queue_t queue, dispatch_block_t handler)
+{
+	mach_port_t p = handoff_port(original);
+	if (MACH_PORT_VALID(p) && dispatch_mach_can_handoff_4libxpc()) dispatch_mach_handoff_reply(queue, p, handler);
+	else dispatch_async(queue, handler);
+}
+XPC_EXPORT void xpc_dictionary_handoff_reply_f(xpc_object_t original, dispatch_queue_t queue, void *context, dispatch_function_t function)
+{
+	mach_port_t p = handoff_port(original);
+	if (MACH_PORT_VALID(p) && dispatch_mach_can_handoff_4libxpc()) dispatch_mach_handoff_reply_f(queue, p, context, function);
+	else dispatch_async_f(queue, context, function);
 }

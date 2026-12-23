@@ -36,7 +36,7 @@ struct conn {
 	mach_port_t send;		// client and peer: send right to the other side's receive port
 	mach_port_t recv;		// our receive port
 	mach_port_t service;		// client: send right of the listener's port
-	dispatch_source_t source;
+	dispatch_mach_t source;		// the channel that receives on c->recv (Apple's libxpc: dispatch_mach)
 	bool activated, cancelled, invalid_told;
 	void *context;
 	void (*finalizer)(void *);
@@ -110,9 +110,9 @@ static void fail_pending(struct conn *c, xpc_object_t error);
 static void drop_ports(struct conn *c)
 {
 	if (c->source) {
-		dispatch_source_t s = c->source;
+		dispatch_mach_t s = c->source;
 		c->source = NULL;
-		dispatch_source_cancel(s);	// its cancel handler destroys the receive right
+		dispatch_mach_cancel(s);	// the event DISPATCH_MACH_CANCELED destroys the receive right
 		dispatch_release(s);
 	} else {
 		destroy_receive(c->recv);
@@ -170,14 +170,11 @@ static bool trace_on(void) { static int t = -1; if (t < 0) t = getenv("PEAR_XPC_
 #define TRACE(...) do { if (trace_on()) { fprintf(stderr, "libxpc[%d]: ", getpid()); fprintf(stderr, __VA_ARGS__); } } while (0)
 
 static bool peer_allowed(struct conn *c, struct xpc_received *r);
-static void on_receive(struct conn *c, mach_port_t port)
+// one message of the channel of c, on the queue of c and inside the callout of the channel: a handler that calls xpc_dictionary_handoff_reply is in the context that
+// libdispatch needs for it
+static void on_message(struct conn *c, mach_port_t port, struct xpc_received r)
 {
-	for (;;) {
-		struct xpc_received r;
-		pthread_mutex_lock(&c->lock);
-		bool live = !c->cancelled && c->recv == port;
-		pthread_mutex_unlock(&c->lock);
-		if (!live || xpc_recv(port, MACH_RCV_TIMEOUT, 0, &r)) return;
+	{
 		TRACE("kind %d port %x received id %#x ports %zu msg %p\n", c->kind, port, r.id, (size_t)r.nports, (void *)r.msg);
 		bool listener = c->kind == LISTENER_NAMED || c->kind == LISTENER_ANON;
 		if (r.id == XPC_HANDSHAKE_MSGID && r.nports == 2) {
@@ -276,19 +273,39 @@ static bool peer_allowed(struct conn *c, struct xpc_received *r)
 	return ok;
 }
 
-// with the lock held: the receive source of c->recv
+// The channel on the receive right (dispatch_mach_create_f, dispatch_mach_connect): its handler is called on the queue of the connection for every message.
+struct chan { struct conn *c; mach_port_t port; };
+static void mach_event(void *ctx, dispatch_mach_reason_t reason, dispatch_mach_msg_t dmsg, mach_error_t error)
+{
+	struct chan *ch = ctx;
+	struct conn *c = ch->c;
+	(void)error;
+	if (reason == DISPATCH_MACH_MESSAGE_RECEIVED) {
+		mach_msg_header_t *h = dispatch_mach_msg_get_msg(dmsg, NULL);
+		pthread_mutex_lock(&c->lock);
+		bool live = !c->cancelled && c->recv == ch->port;
+		pthread_mutex_unlock(&c->lock);
+		if (!live) { mach_msg_destroy(h); return; }
+		struct xpc_received r;
+		xpc_parse_message(h, false, &r);
+		on_message(c, ch->port, r);
+	} else if (reason == DISPATCH_MACH_CANCELED) {
+		destroy_receive(ch->port);
+		_os_object_release(c);
+		free(ch);
+	}
+}
+
+// with the lock held: the channel that receives on c->recv
 static void listen_locked(struct conn *c)
 {
-	mach_port_t port = c->recv;
-	dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, c->q);
+	struct chan *ch = malloc(sizeof *ch);
+	ch->c = c;
+	ch->port = c->recv;
+	dispatch_mach_t dm = dispatch_mach_create_f("com.apple.xpc.connection", c->q, ch, mach_event);
 	_os_object_retain(c);
-	dispatch_source_set_event_handler(s, ^{ on_receive(c, port); });
-	dispatch_source_set_cancel_handler(s, ^{
-		destroy_receive(port);
-		_os_object_release(c);
-	});
-	c->source = s;
-	dispatch_activate(s);
+	c->source = dm;
+	dispatch_mach_connect(dm, ch->port, MACH_PORT_NULL, NULL);
 }
 
 static struct conn *peer_new(struct conn *listener, mach_port_t recv, mach_port_t send)
