@@ -2,6 +2,7 @@
 // What a process can be asked about itself and its peers: entitlements (from the kernel's code signing state), the main bundle, the
 // version check behind __builtin_available.
 #include "internal.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -51,9 +52,33 @@ XPC_EXPORT xpc_object_t xpc_connection_copy_entitlement_value(xpc_connection_t c
 	return one_entitlement(entitlements((pid_t)t.val[5], &t), name);
 }
 
-/* ---- the main bundle: an application's Contents/Info.plist, else the __TEXT,__info_plist section of the program ---- */
-struct bundle { XPC_HEADER; char *path; xpc_object_t info; int error; };
-
+/* ---- bundles (libxpc: xpc_bundle_create, xpc_bundle_create_main, xpc_bundle_get_property; decompiled, and measured on Apple's with test/bundle_test.c) ----
+   a bundle has a layout variant (0 an application: Contents/..., 1 a framework: Versions/Current/..., 2 a flat directory: Library/...) that says where its parts are */
+struct bundle {
+	XPC_HEADER;
+	char *path;		// the root of the bundle; NULL when the directory is no bundle
+	xpc_object_t info;	// the Info.plist as a dictionary
+	int error;		// xpc_bundle_get_error: 0, 2 (nothing there / no Info.plist of a program), 128 (a directory without Info.plist)
+	int kind;		// property 0: 1 for the bundle of the running program
+	char *origin;		// property 1: the path that was given (the executable for the main bundle)
+	int variant;
+	char *exe;		// property 3: the executable of the bundle
+	struct stat st;		// property 4: stat of the root
+};
+// the parts of a layout, indexed by the numbers of properties 8, 9, 11 and 12 (libxpc: __xpc_bundle_variant_create_subpath)
+static const char *const layout[3][8] = {
+	{ "Contents/MacOS", "Contents/Info.plist", "Contents/XPCServices", "Contents/Resources", "Contents/Library/LoginItems", "Contents/Library/LaunchAgents", "Contents/Library/LaunchDaemons", "Contents" },
+	{ "Versions/Current", "Resources/Info.plist", "XPCServices", "Versions/Current/Resources", "Versions/Current/Library/LoginItems", "", "", "Versions/Current" },
+	{ "", "Info.plist", "XPCServices", "Resources", "Library/LoginItems", "", "", "" },
+};
+static const int part_of_type[8] = { 0, 1, 2, 3, 4, 7, 5, 6 };	// type 0..7 -> entry of a layout
+static char *subpath(const char *path, int variant, int type)
+{
+	const char *sub = type >= 0 && type < 8 ? layout[variant][part_of_type[type]] : "";
+	char *r = NULL;
+	asprintf(&r, "%s%s%s", path ? path : "", path && *path ? "/" : "", sub);
+	return r;
+}
 static xpc_object_t read_plist(const char *path)
 {
 	int fd = open(path, O_RDONLY);
@@ -67,43 +92,100 @@ static xpc_object_t read_plist(const char *path)
 	if (fd >= 0) close(fd);
 	return r;
 }
+static void bundle_fill(struct bundle *b, const char *path)
+{
+	b->origin = strdup(path);
+	b->variant = 0;
+	if (stat(path, &b->st)) { memset(&b->st, 0, sizeof b->st); b->error = 2; return; }
+	char info[PATH_MAX];
+	for (int v = 0; v < 3 && !b->info; v++) {
+		const char *probe = v == 0 ? "Contents/Info.plist" : v == 1 ? "Versions/Current/Resources/Info.plist" : "Info.plist";
+		snprintf(info, sizeof info, "%s/%s", path, probe);
+		if ((b->info = read_plist(info))) b->variant = v;
+	}
+	if (!b->info) { b->error = 128; memset(&b->st, 0, sizeof b->st); return; }
+	b->path = strdup(path);
+	const char *exe = xpc_dictionary_get_string(b->info, "CFBundleExecutable");
+	if (exe) {
+		char dir[PATH_MAX], real[PATH_MAX], cand[PATH_MAX];
+		snprintf(dir, sizeof dir, "%s/%s", path, layout[b->variant][0]);
+		snprintf(cand, sizeof cand, "%s/%s", realpath(dir, real) ? real : dir, exe);	// the executable need not exist (frameworks of the system cache)
+		b->exe = strdup(cand);
+	}
+}
+XPC_EXPORT xpc_object_t xpc_bundle_create(const char *path, int flags)
+{
+	(void)flags;
+	struct bundle *b = xpc_alloc(XT(bundle), sizeof *b);
+	if (path) bundle_fill(b, path);
+	return (xpc_object_t)b;
+}
 XPC_EXPORT xpc_object_t xpc_bundle_create_main(void)
 {
 	struct bundle *b = xpc_alloc(XT(bundle), sizeof *b);
 	char exe[PATH_MAX], real[PATH_MAX];
 	uint32_t n = sizeof exe;
+	b->kind = 1;
 	if (_NSGetExecutablePath(exe, &n) || !realpath(exe, real)) return (xpc_object_t)b;
 	char *m = strstr(real, "/Contents/MacOS/");
 	if (m) {
-		char info[PATH_MAX];
-		snprintf(info, sizeof info, "%.*s/Contents/Info.plist", (int)(m - real), real);
-		b->info = read_plist(info);
-		b->path = strndup(real, (size_t)(m - real));
-	} else {
-		char *slash = strrchr(real, '/');
-		b->path = strndup(real, slash ? (size_t)(slash - real) : strlen(real));
-		// the section of the main program, found in its load commands
-		const struct mach_header_64 *mh = (const void *)_dyld_get_image_header(0);
-		intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-		const struct load_command *lc = (const void *)(mh + 1);
-		for (uint32_t i = 0; mh && i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
-			if (lc->cmd != LC_SEGMENT_64) continue;
-			const struct segment_command_64 *seg = (const void *)lc;
-			const struct section_64 *sec = (const void *)(seg + 1);
-			for (uint32_t k = 0; k < seg->nsects; k++)
-				if (!strncmp(sec[k].segname, "__TEXT", 16) && !strncmp(sec[k].sectname, "__info_plist", 16))
-					b->info = xpc_create_from_plist((const void *)(sec[k].addr + slide), sec[k].size);
-		}
+		char *app = strndup(real, (size_t)(m - real));
+		bundle_fill(b, app);
+		free(app);
+		free(b->origin);
+		b->origin = strdup(real);
+		free(b->exe);
+		b->exe = strdup(real);
+		return (xpc_object_t)b;
 	}
-	if (!b->info) b->info = xpc_dictionary_create(NULL, NULL, 0);
+	// a program without a bundle: its directory is the root, the section __TEXT,__info_plist its Info.plist
+	char *slash = strrchr(real, '/');
+	b->origin = strdup(real);
+	b->path = strndup(real, slash ? (size_t)(slash - real) : strlen(real));
+	b->variant = 2;
+	stat(b->path, &b->st);
+	const struct mach_header_64 *mh = (const void *)_dyld_get_image_header(0);
+	intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+	const struct load_command *lc = (const void *)(mh + 1);
+	for (uint32_t i = 0; mh && i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
+		if (lc->cmd != LC_SEGMENT_64) continue;
+		const struct segment_command_64 *seg = (const void *)lc;
+		const struct section_64 *sec = (const void *)(seg + 1);
+		for (uint32_t k = 0; k < seg->nsects; k++)
+			if (!strncmp(sec[k].segname, "__TEXT", 16) && !strncmp(sec[k].sectname, "__info_plist", 16))
+				b->info = xpc_create_from_plist((const void *)(sec[k].addr + slide), sec[k].size);
+	}
+	if (!b->info) b->error = 2;
 	return (xpc_object_t)b;
 }
 XPC_EXPORT xpc_object_t xpc_bundle_get_info_dictionary(xpc_object_t b) { return ((struct bundle *)b)->info; }
 XPC_EXPORT int xpc_bundle_get_error(xpc_object_t b) { return ((struct bundle *)b)->error; }
+// 0 kind, 1 given path, 2 root, 3 executable, 4 struct stat of the root, 5 and 6 and 13 nothing, 7 Info.plist, 8 login items, 9 contents,
+// 10 valid, 11 launch daemons, 12 launch agents; the paths of 8, 9, 11 and 12 are made for the call (malloc)
+XPC_EXPORT uintptr_t xpc_bundle_get_property(xpc_object_t x, int property)
+{
+	struct bundle *b = (struct bundle *)x;
+	switch (property) {
+	case 0: return (uintptr_t)(long)b->kind;
+	case 1: return (uintptr_t)b->origin;
+	case 2: return (uintptr_t)b->path;
+	case 3: return (uintptr_t)b->exe;
+	case 4: return (uintptr_t)&b->st;
+	case 7: return (uintptr_t)b->info;
+	case 8: return (uintptr_t)subpath(b->path, b->variant, 4);
+	case 9: return (uintptr_t)subpath(b->path, b->variant, 5);
+	case 10: return b->path != NULL;
+	case 11: return (uintptr_t)subpath(b->path, b->variant, 7);
+	case 12: return (uintptr_t)subpath(b->path, b->variant, 6);
+	default: return 0;
+	}
+}
 void xpc_bundle_dispose(xpc_object_t o)
 {
 	struct bundle *b = (void *)o;
 	free(b->path);
+	free(b->origin);
+	free(b->exe);
 	if (b->info) xpc_release(b->info);
 }
 
@@ -122,4 +204,29 @@ XPC_EXPORT bool _availability_version_check(uint32_t count, const build_version_
 	for (uint32_t i = 0; i < count; i++)
 		if (v[i].platform == 1 /* macOS */) return current >= v[i].version;
 	return false;
+}
+
+// libxpc: a bare ret
+XPC_EXPORT void _xpc_runtime_process_has_entered_sandbox(void) {}
+
+// the code signing identity of the process of an audit token (libxpc: __xpc_copy_csops_string, csops CS_OPS_IDENTITY = 11): the blob is {magic, big endian length,
+// text}; a text longer than the first 0x408 bytes answers ERANGE and is asked again with the length.  Free the string.
+extern int csops_audittoken(pid_t pid, unsigned int ops, void *useraddr, size_t usersize, audit_token_t *token);
+XPC_EXPORT char *xpc_copy_code_signing_identity_for_token(audit_token_t *token)
+{
+	if (!token) return NULL;
+	pid_t pid = (pid_t)token->val[5];
+	uint8_t first[0x408] = { 0 };
+	if (!csops_audittoken(pid, 11, first, sizeof first, token)) {
+		uint32_t len = (uint32_t)first[4] << 24 | (uint32_t)first[5] << 16 | (uint32_t)first[6] << 8 | first[7];
+		return len >= 8 && len <= sizeof first ? strndup((char *)first + 8, len - 8) : NULL;
+	}
+	if (errno != ERANGE) return NULL;
+	uint32_t len = (uint32_t)first[4] << 24 | (uint32_t)first[5] << 16 | (uint32_t)first[6] << 8 | first[7];
+	if (len < 8 || len > 1 << 20) return NULL;
+	uint8_t *b = calloc(1, len);
+	char *r = NULL;
+	if (b && !csops_audittoken(pid, 11, b, len, token)) r = strndup((char *)b + 8, len - 8);
+	free(b);
+	return r;
 }
