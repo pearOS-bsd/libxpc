@@ -205,12 +205,25 @@ static void on_receive(struct conn *c, mach_port_t port)
 				return;
 			}
 		} else if (r.msg && !peer_allowed(c, &r)) {
-			// the peer does not meet the requirement: the handler gets the error (Apple: __xpc_connection_check_peer_requirement cancels with
-			// the reason "peer code signing requirement"), then the connection is invalid
+			// the sender does not meet the requirement: libxpc cancels the connection (__xpc_connection_check_peer_requirement).  Measured: the
+			// listener's own side of it (a peer) is closed without a word to its handler; a client is told XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT
 			drop_send(r.reply);
 			xpc_release(r.msg);
-			if (!c->reason) c->reason = strdup("Peer forbidden");
-			call_handler(c, OBJ(&_xpc_error_peer_code_signing_requirement));
+			if (c->kind == PEER) {
+				pthread_mutex_lock(&c->lock);
+				xpc_handler_t old = c->handler;
+				c->handler = NULL;
+				pthread_mutex_unlock(&c->lock);
+				if (old) Block_release(old);
+			} else {
+				pthread_mutex_lock(&c->lock);
+				if (!c->reason) c->reason = strdup("Peer forbidden");
+				pthread_mutex_unlock(&c->lock);
+				call_handler(c, OBJ(&_xpc_error_peer_code_signing_requirement));
+			}
+			pthread_mutex_lock(&c->lock);
+			c->invalid_told = true;	// measured: the handler is not told invalid after it, or at all for a peer
+			pthread_mutex_unlock(&c->lock);
 			invalidate(c);
 			return;
 		} else if (r.msg) {
@@ -554,6 +567,18 @@ static xpc_object_t answer_of(struct conn *c, struct xpc_received *r)
 {
 	if (!r->msg) return OBJ(&_xpc_error_connection_interrupted);	// the send-once right was destroyed
 	drop_send(r->reply);
+	if (!peer_allowed(c, r)) {	// a reply of a peer that does not meet the requirement: the caller gets the error, the connection goes
+		xpc_release(r->msg);
+		_os_object_retain(c);
+		dispatch_async(c->q, ^{
+			pthread_mutex_lock(&c->lock);
+			c->invalid_told = true;
+			pthread_mutex_unlock(&c->lock);
+			invalidate(c);
+			_os_object_release(c);
+		});
+		return OBJ(&_xpc_error_peer_code_signing_requirement);
+	}
 	c->token = r->token;
 	if (r->msg->isa == XT(dictionary)) {
 		struct xpc_dict_s *d = (void *)r->msg;
