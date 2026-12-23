@@ -238,6 +238,7 @@ static void on_message(struct conn *c, mach_port_t port, struct xpc_received r)
 				d->conn = (xpc_connection_t)_os_object_retain(c);
 				d->token = r.token;
 				d->has_token = true;
+				xpc_dictionary_mark_received(d, r.id);
 				c->token = r.token;
 				call_handler(c, r.msg);
 				xpc_release(r.msg);
@@ -251,6 +252,7 @@ static void on_message(struct conn *c, mach_port_t port, struct xpc_received r)
 				d->conn = (xpc_connection_t)_os_object_retain(p);
 				d->token = r.token;
 				d->has_token = true;
+				xpc_dictionary_mark_received(d, r.id);
 				p->token = r.token;
 				call_handler(c, OBJ(p));
 				deliver(p, r.msg);	// gives the reference of the message away
@@ -829,6 +831,9 @@ XPC_EXPORT xpc_object_t xpc_dictionary_create_reply(xpc_object_t m)
 	struct xpc_dict_s *r = (void *)xpc_dictionary_create(NULL, NULL, 0);
 	r->reply_port = d->reply_port;
 	d->reply_port = MACH_PORT_NULL;
+	r->subtype = 2;	// the request moves to the reply, with its transaction (measured: the request has none afterwards)
+	r->req_flags = d->req_flags;
+	d->req_flags &= (uint8_t)~2;
 	if (d->conn) r->conn = (xpc_connection_t)_os_object_retain(d->conn);
 	return (xpc_object_t)r;
 }

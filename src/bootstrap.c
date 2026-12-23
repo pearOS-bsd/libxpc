@@ -206,6 +206,8 @@ XPC_EXPORT int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t fl
 	d->reply_id = r.id;
 	d->token = r.token;
 	d->has_token = true;
+	d->subtype = 1;	// libxpc: xpc_receive_mach_msg without a transaction
+	d->req_flags = (uint8_t)((r.id == 0x40000000) << 2);
 	*msg = r.msg;
 	return 0;
 }
@@ -646,6 +648,8 @@ XPC_EXPORT int xpc_pipe_try_receive(mach_port_t port, xpc_object_t *msg, mach_po
 		d->reply_id = r.id;
 		d->token = r.token;
 		d->has_token = true;
+		d->subtype = 1;
+		d->req_flags = (uint8_t)((r.id == 0x40000000) << 2);
 		*recvp = local;
 		*msg = r.msg;
 		return 0;

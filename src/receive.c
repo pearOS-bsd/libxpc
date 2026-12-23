@@ -116,12 +116,20 @@ static struct xpc_remote_hooks *remote_hooks;
 // voucher, the transaction.  The mach reply right is given back by the code that disposes a dictionary.
 void xpc_dictionary_request_dispose(struct xpc_dict_s *d)
 {
-	if (d->subtype != 1) return;
+	if (d->subtype != 1 && d->subtype != 2) return;
 	if ((d->req_flags & 1) && d->remote_reply_id && remote_hooks) remote_hooks->msg_dispose(d->conn, d->remote_reply_id);
 	if (d->voucher) _os_object_release(d->voucher);
 	if (d->req_flags & 2) xpc_transaction_end();
 }
 
+// a message that a connection received (libxpc: __xpc_connection_unpack_message): a request holds a transaction until its dictionary goes (or until the reply that
+// takes its place goes)
+void xpc_dictionary_mark_received(struct xpc_dict_s *d, mach_msg_id_t id)
+{
+	d->subtype = 1;
+	d->req_flags = (uint8_t)((id == 0x40000000) << 2);
+	if (id == XPC_MSGID) { xpc_transaction_begin(); d->req_flags |= 2; }
+}
 static void received_set(struct xpc_dict_s *d, uint8_t flags, xpc_connection_t conn, void *voucher)
 {
 	d->subtype = 1;
@@ -203,12 +211,12 @@ XPC_EXPORT xpc_object_t xpc_get_attachment_endpoint(void) { return NULL; }
 XPC_EXPORT bool _xpc_dictionary_get_transaction(xpc_object_t o)
 {
 	struct xpc_dict_s *d = (void *)o;
-	return d->subtype == 1 ? (d->req_flags >> 1) & 1 : false;
+	return d->subtype == 1 || d->subtype == 2 ? (d->req_flags >> 1) & 1 : false;
 }
 XPC_EXPORT void _xpc_dictionary_set_reply_msg_id(xpc_object_t o, uint64_t id)
 {
 	struct xpc_dict_s *d = (void *)o;
-	if (d->subtype != 1) xpc_assert_fail("xmrq");
+	if (d->subtype != 1 && d->subtype != 2) xpc_assert_fail("xmrq");
 	if (!(d->req_flags & 1)) xpc_assert_fail("xmrq->_transport == XMSG_TRANSPORT_REMOTE");
 	d->remote_reply_id = id;
 }
@@ -224,7 +232,7 @@ XPC_EXPORT void _xpc_dictionary_set_remote_connection(xpc_object_t o, xpc_connec
 XPC_EXPORT uint64_t _xpc_dictionary_get_reply_msg_id(xpc_object_t o)
 {
 	struct xpc_dict_s *d = (void *)o;
-	return d->subtype == 1 && (d->req_flags & 1) ? d->remote_reply_id : 0;
+	return (d->subtype == 1 || d->subtype == 2) && (d->req_flags & 1) ? d->remote_reply_id : 0;
 }
 XPC_EXPORT uint64_t _xpc_dictionary_extract_reply_msg_id(xpc_object_t o)
 {

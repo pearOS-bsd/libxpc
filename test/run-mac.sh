@@ -321,4 +321,9 @@ clang -w -O0 $D/mig_test.c -o $T/mig_test || rc=1
 $T/mig_test > $T/mig.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/mig_test > $T/mig.ours 2> /dev/null; o=$?
 report "mig_test" $T/mig.apple $T/mig.ours $o
+# the request of a dictionary that a connection received: its transaction, the reply that takes it over
+clang -w -O0 -fblocks $D/request_test.c -o $T/request_test || rc=1
+$T/request_test > $T/request.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/request_test > $T/request.ours 2> /dev/null; o=$?
+report "request_test" $T/request.apple $T/request.ours $o
 exit $rc

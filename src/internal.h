@@ -79,7 +79,7 @@ struct xpc_dict_s {
 	xpc_connection_t conn;		// retained
 	audit_token_t token; bool has_token;
 	// the request of a received message (libxpc: the received message at +0x58 of a dictionary)
-	uint8_t subtype;		// 0 made here, 1 received
+	uint8_t subtype;		// 0 made here, 1 received, 2 a reply made from a received one (it holds the request)
 	uint8_t req_flags;		// bit 0 the transport is remote, bit 1 a transaction is held, bit 2 the id was 0x40000000
 	uint64_t remote_reply_id;	// remote transport: the id the answer has to carry (reply_port is the mach one)
 	void *voucher;
@@ -166,7 +166,10 @@ mach_port_t xpc_new_receive_port(void);
 void xpc_pipe_dispose(xpc_object_t p);
 xpc_object_t xpc_endpoint_create(xpc_connection_t c);
 
-void xpc_dictionary_request_dispose(struct xpc_dict_s *d);	// receive.c: what a received dictionary gives back
+void xpc_dictionary_request_dispose(struct xpc_dict_s *d);
+void xpc_dictionary_mark_received(struct xpc_dict_s *d, mach_msg_id_t id);
+void xpc_transaction_begin(void);
+void xpc_transaction_end(void);	// receive.c: what a received dictionary gives back
 int _xpc_pipe_handle_mig(mach_msg_header_t *in, mach_msg_header_t *out, int (*demux)(mach_msg_header_t *, mach_msg_header_t *));
 mach_port_t _xpc_dictionary_extract_reply_port(xpc_object_t m);
 // plist.c, self.c
