@@ -561,6 +561,7 @@ XPC_EXPORT void xpc_connection_send_notification(xpc_connection_t x, xpc_object_
 static void send_message_id(xpc_connection_t x, xpc_object_t m, mach_msg_id_t id)
 {
 	struct conn *c = C(x);
+	xpc_check_sendable(m);
 	xpc_object_t copy = xpc_copy(m);
 	_os_object_retain(c);
 	dispatch_async(c->sendq, ^{
@@ -586,6 +587,7 @@ static void send_message_id(xpc_connection_t x, xpc_object_t m, mach_msg_id_t id
 // sends m asking for an answer; returns the receive right where it will come, or MACH_PORT_NULL
 static mach_port_t send_with_reply_port(struct conn *c, xpc_object_t m)
 {
+	xpc_check_sendable(m);
 	pthread_mutex_lock(&c->lock);
 	bool ok = !c->cancelled && connect_locked(c);
 	mach_port_t dest = ok ? c->send : MACH_PORT_NULL;

@@ -134,6 +134,7 @@ extern struct xpc_dict_s _xpc_error_peer_code_signing_requirement;
 #define XPC_REPLY_MSGID 0x20000000
 #define XPC_HANDSHAKE_MSGID 0x77303074	// 'w00t'
 int xpc_send(mach_port_t dest, mach_msg_type_name_t dest_disp, mach_port_t reply, mach_msg_type_name_t reply_disp, mach_msg_id_t id, xpc_object_t msg, mach_msg_option_t opts, mach_msg_timeout_t timeout);
+void xpc_check_sendable(xpc_object_t m);	// the process stops when m has a file transfer (what Apple's connection does at the send)
 // receives one message; returns a mach_msg_return_t. *msg is NULL for messages without an XPC payload (the caller looks at *id).
 struct xpc_received { mach_msg_id_t id; xpc_object_t msg; mach_port_t reply; audit_token_t token; mach_port_t ports[2]; int nports; };
 kern_return_t xpc_recv(mach_port_t port, mach_msg_option_t opts, mach_msg_timeout_t timeout, struct xpc_received *out);
@@ -188,6 +189,31 @@ mach_port_t xpc_new_reply_port(void);
 void xpc_transaction_object_dispose(xpc_object_t o);
 // an API misuse of the caller: Apple's libxpc stops the process with a message
 void xpc_api_misuse(const char *what) __attribute__((noreturn));
+
+// a file transfer (libxpc: _xpc_file_transfer_*; the offsets are Apple's: id at 0x18, state at 0x58)
+struct xpc_file_transfer_s {
+	XPC_HEADER; uint8_t flags; uint64_t id; xpc_object_t props;
+	void *start_writing, *cancel_writing;	// blocks of the transport (xpc_file_transfer_set_transport_writing_callbacks)
+	void *send_cb, *write_cb;		// completion blocks of the sender and of the receiver
+	xpc_object_t txn; dispatch_io_t io; int state;
+};
+enum { XPC_FT_INIT = 0, XPC_FT_IN_PROGRESS = 1, XPC_FT_DONE = 2 };
+void xpc_file_transfer_serialize(xpc_object_t ft, void *out);	// serial.c calls these two, with its own writer and reader
+void xpc_file_transfer_dispose(xpc_object_t ft);
+struct xpc_file_transfer_s *xpc_file_transfer_new(void);	// libxpc: __xpc_file_transfer_create: takes the next id
+char *xpc_file_transfer_describe(xpc_object_t ft, bool debug);
+
+// names.c: what Apple's library does on a call that is wrong: it stops the process
+void xpc_assert_fail(const char *what) __attribute__((noreturn));		// "assertion failure: ...": SIGABRT
+void xpc_wrong_type(xpc_object_t o, xpc_type_t required) __attribute__((noreturn));	// "Given object not of required type": SIGILL
+
+// serial.c: the table of the types (libxpc: __xpc_vtables, one entry of 160 bytes per wire id >> 12)
+struct xpc_vtable {
+	uint64_t id; const char *name;
+	void *copy, *equal, *hash, *short_desc, *desc, *debug_desc, *debug, *serialize, *deserialize, *wire_length, *dispose;
+	uint64_t size, reserved[6];
+};
+extern struct xpc_vtable _xpc_vtables[30];
 
 // description.c
 char *xpc_copy_description(xpc_object_t o);

@@ -291,4 +291,9 @@ for k in "subscriber apple, publisher ours" "subscriber ours, publisher apple" "
 	awk -v k="== $k" '$0 == k {p=1; next} /^==/ {p=0} p' $T/pub.out > $T/pub.one
 	if diff $T/pub.base $T/pub.one > $T/diff && [ -s $T/pub.base ]; then echo "== event publisher, $k: same output as Apple's pair"; else echo "== event publisher, $k: DIFFERENT"; cat $T/diff; rc=1; fi
 done
+# file transfers (xpc_file_transfer_*): made from a descriptor and a path, ids, sizes, the wire form, the callbacks of the writer and the reader, the cases that stop the process
+clang -w -O0 -fblocks $D/transfer_test.c -o $T/transfer_test || rc=1
+$T/transfer_test > $T/transfer.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/transfer_test > $T/transfer.ours 2> /dev/null; o=$?
+report "transfer_test" $T/transfer.apple $T/transfer.ours $o
 exit $rc

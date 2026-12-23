@@ -32,6 +32,12 @@ static void tabs(struct buf *b, int n) { while (n--) add(b, "\t"); }
 static void describe(struct buf *b, xpc_object_t o, int depth)
 {
 	xpc_type_t t = o->isa;
+	if (t == XT(file_transfer)) {	// libxpc: __xpc_file_transfer_debug_desc: the whole text
+		char *d = xpc_file_transfer_describe(o, true);
+		add(b, "%s", d);
+		free(d);
+		return;
+	}
 	add(b, "<%s: %p>", xpc_type_get_name(t), o);
 	if (t == XT(dictionary) || t == XT(error)) {
 		struct xpc_dict_s *d = (void *)o;
@@ -182,6 +188,10 @@ static void plain(struct buf *b, xpc_object_t o, int depth, bool clean)
 		}
 		tabs(b, depth);
 		add(b, "]");
+	} else if (t == XT(file_transfer)) {
+		char *d = xpc_file_transfer_describe(o, false);	// libxpc: __xpc_file_transfer_desc
+		add(b, "%s", d);
+		free(d);
 	} else describe(b, o, depth);
 }
 XPC_EXPORT char *xpc_copy_short_description(xpc_object_t o) { struct buf b = { 0 }; plain(&b, o, 0, false); return b.p ? b.p : strdup(""); }

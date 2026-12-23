@@ -3,6 +3,7 @@
 // test/names_test.c with Apple's library; docs/development/LIBXPC.md in pearOS-bsd/docs lists the evidence.
 #include "internal.h"
 #include <dlfcn.h>
+#include <objc/runtime.h>
 
 struct xpc_dict_s;
 extern int xpc_fd_dup(xpc_object_t o);
@@ -30,6 +31,20 @@ void xpc_api_misuse(const char *what)
 {
 	fprintf(stderr, "BUG IN CLIENT OF libxpc: XPC API Misuse: %s\n", what);
 	__builtin_trap();	// Apple's __xpc_api_misuse ends in ud2 (SIGILL), the message is in the crash info
+}
+// "assertion failure" of Apple's library (os_crash_msg): SIGABRT (measured on a file transfer in a state it does not allow)
+void xpc_assert_fail(const char *what)
+{
+	fprintf(stderr, "assertion failure: \"%s\" -> 0\n", what);
+	abort();
+}
+// Apple's message for a call on an object of another type: the names of the Objective-C classes of the given and the required type (nil for NULL)
+void xpc_wrong_type(xpc_object_t o, xpc_type_t required)
+{
+	char buf[256];
+	snprintf(buf, sizeof buf, "Given object not of required type. Given: %s, required: %s", o ? class_getName((Class)o->isa) : "nil", class_getName((Class)required));
+	xpc_api_misuse(buf);
+	__builtin_unreachable();
 }
 #define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
 #define REQUIRE(o, n) do { if (!IS(o, n)) xpc_api_misuse("Given object not of required type."); } while (0)
