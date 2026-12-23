@@ -130,4 +130,9 @@ clang -w -O1 $D/activity_names_test.c -o $T/actn || rc=1
 $T/actn > $T/actn.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/actn > $T/actn.ours 2>&1
 if diff $T/actn.apple $T/actn.ours > $T/diff; then echo "== xpc_activity names: same output as Apple's"; else echo "== xpc_activity names: DIFFERENT"; cat $T/diff; rc=1; fi
+# xpc_track_activity: dirty tracking of the kernel, SIGTERM, the dirty state with a transaction
+clang -w -O1 $D/track_activity_test.c -o $T/trk || rc=1
+$T/trk > $T/trk.apple 2>&1
+DYLD_LIBRARY_PATH=$T/lib $T/trk > $T/trk.ours 2>&1
+if diff $T/trk.apple $T/trk.ours > $T/diff; then echo "== xpc_track_activity: same output as Apple's"; else echo "== xpc_track_activity: DIFFERENT"; cat $T/diff; rc=1; fi
 exit $rc

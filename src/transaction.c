@@ -6,6 +6,7 @@
 // (there are no XPC services yet), the SIGTERM handler that Apple installs once a second thread exists.
 #include "internal.h"
 #include <dlfcn.h>
+#include <signal.h>
 #include <time.h>
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -19,12 +20,13 @@ static void set_dirty(bool dirty)
 	if (!fn) fn = (int (*)(pid_t, uint32_t))dlsym(RTLD_DEFAULT, "proc_set_dirty");
 	if (fn) fn(getpid(), dirty);
 }
-static void track_dirty(void)
+static int track_dirty_flags(uint32_t flags)
 {
 	static int (*fn)(pid_t, uint32_t);
 	if (!fn) fn = (int (*)(pid_t, uint32_t))dlsym(RTLD_DEFAULT, "proc_track_dirty");
-	if (fn) fn(getpid(), 1);	// PROC_DIRTY_TRACK
+	return fn ? fn(getpid(), flags) : 0;
 }
+static void track_dirty(void) { track_dirty_flags(1); }	// PROC_DIRTY_TRACK
 
 static void begin_locked(void)
 {
@@ -54,6 +56,22 @@ XPC_EXPORT void xpc_transactions_enable(void)
 		if (count) set_dirty(true);
 	}
 	pthread_mutex_unlock(&lock);
+}
+// xpc_track_activity (decompiled, macOS 26.7.2): once per process: the kernel tracks the dirty state of the process (PROC_DIRTY_TRACK | ALLOW_IDLE_EXIT |
+// DEFER, and 0x10 more when bit 13 of XPC_FLAGS is set), transactions are enabled and SIGTERM is ignored (launchd ends the process with the kernel's
+// idle exit).  libxpc calls it at load when bit 4 of XPC_FLAGS is set (not done here: the constructor is not written).
+XPC_EXPORT void xpc_track_activity(void)
+{
+	pthread_mutex_lock(&lock);
+	if (tracked) { pthread_mutex_unlock(&lock); return; }
+	tracked = true;
+	pthread_mutex_unlock(&lock);
+	const char *f = getenv("XPC_FLAGS");
+	long long flags = strtoll(f ? f : "0x0", NULL, 16);
+	int r = track_dirty_flags((flags & 0x2000) ? 0x13 : 7);
+	if (r & ~0x10) fprintf(stderr, "libxpc: proc_track_dirty failed: %d\n", r);
+	xpc_transactions_enable();
+	signal(SIGTERM, SIG_IGN);
 }
 XPC_EXPORT void xpc_transaction_exit_clean(void)
 {
