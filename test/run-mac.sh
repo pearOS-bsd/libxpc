@@ -84,6 +84,12 @@ $T/bundle_id_test > $T/bid.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/bundle_id_test > $T/bid.ours 2> /dev/null; o=$?
 report "bundle_id_test" $T/bid.apple $T/bid.ours $o
 
+# xpc_dictionary_handoff_reply
+clang -w -O0 $D/handoff_test.c -o $T/handoff_test || exit 1
+$T/handoff_test > $T/hand.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/handoff_test > $T/hand.ours 2> /dev/null; o=$?
+report "handoff_test" $T/hand.apple $T/hand.ours $o
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

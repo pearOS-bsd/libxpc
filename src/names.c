@@ -277,3 +277,13 @@ XPC_EXPORT launch_data_t launch_data_unpack(void *data, size_t size, int *fds, s
 	return NULL;
 }
 XPC_EXPORT int launch_get_fd(void) { return -1; }
+
+// xpc_dictionary_handoff_reply(original, queue, handler) (libxpc: __xpc_mach_message_request_handoff_reply, decompiled): a request without a reply to give goes to
+// dispatch_async(queue, handler), as here (measured, test/handoff_test.c).  Apple's library hands a request that has a reply port to dispatch_mach_handoff_reply
+// (queue, port, handler), which is for the priority of the waiting sender and which needs the port to belong to a dispatch_mach channel (ours receives with mach_msg: the
+// call killed the process with SIGILL in libdispatch); the handler is dispatched the same way here, and the priority override is NOT done.
+XPC_EXPORT void xpc_dictionary_handoff_reply(xpc_object_t original, dispatch_queue_t queue, dispatch_block_t handler)
+{
+	if (!original || original->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type.");
+	dispatch_async(queue, handler);
+}

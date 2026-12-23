@@ -51,5 +51,6 @@ XPC_CLASSES(XPC_CLASS)
 XPC_EXPORT bool xpc_is_kind_of_xpc_object4NSXPC(id o)
 {
 	extern bool objc_opt_isKindOfClass(id, Class);
-	return objc_opt_isKindOfClass(o, [OS_xpc_object class]);
+	static Class base; if (!base) base = objc_getClass("OS_xpc_object");
+	return base && objc_opt_isKindOfClass(o, base);
 }
