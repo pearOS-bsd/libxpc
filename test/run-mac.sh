@@ -232,6 +232,10 @@ clang -w -O0 -fblocks $D/der_test.c -o $T/der_test || rc=1
 $T/der_test > $T/der.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/der_test > $T/der.ours 2>/dev/null
 if diff $T/der.apple $T/der.ours > $T/diff; then echo "== der_test: same output as Apple's ($(wc -l < $T/der.apple | tr -d ' ') lines)"; else echo "== der_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/serialization_test.c -o $T/serialization_test || rc=1
+$T/serialization_test > $T/serialization.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/serialization_test > $T/serialization.ours 2>/dev/null
+if diff $T/serialization.apple $T/serialization.ours > $T/diff; then echo "== serialization_test: same output as Apple's ($(wc -l < $T/serialization.apple | tr -d ' ') lines)"; else echo "== serialization_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
 # xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
 clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
 $T/actc > $T/actc.apple 2>&1
