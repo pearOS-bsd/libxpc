@@ -554,3 +554,12 @@ XPC_EXPORT void xpc_connection_set_bootstrap(xpc_connection_t c, xpc_object_t bo
 		xpc_release(bootstrap);
 	});
 }
+
+// libxpc: xpc_connection_create_bs_service_listener(subservice): a listener of the service (or of its sub service) that is registered without a handler; the caller sets
+// the handler and activates it (the main listener when no subservice is given)
+XPC_EXPORT xpc_connection_t xpc_connection_create_bs_service_listener(const char *sub)
+{
+	xpc_connection_t l = create_service_listener(sub, NULL);
+	register_listener(l, NULL, sub == NULL, true);
+	return l;
+}

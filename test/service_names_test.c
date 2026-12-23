@@ -32,6 +32,15 @@ extern int xpc_is_xpcservice(void);
 extern int xpc_add_bundle_with_lwcr(const char *, uint64_t, xb);
 extern void xpc_add_bundle(const char *, uint64_t);
 
+extern xb xpc_service_create(int, const char *, uint64_t, dispatch_queue_t);
+extern xb xpc_service_create_from_specifier(const char *, dispatch_queue_t);
+extern const char *xpc_service_get_rendezvous_token(xb);
+extern int xpc_service_kickstart(xb, unsigned, int);
+extern int xpc_service_kickstart_with_flags(xb, uint64_t);
+extern int xpc_service_attach(xb, unsigned, int);
+extern int xpc_service_attach_with_flags(xb, uint64_t);
+extern int xpc_get_service_identifier_for_token(uint64_t, char *);
+extern unsigned xpc_get_service_uid_for_token(uint64_t);
 static const char *s(const char *x) { return x ? x : "(null)"; }
 static void show(const char *what, xb b, const char *root)
 {
@@ -93,6 +102,17 @@ int main(int argc, char **argv)
 	printf("service name of this pid: %s\n", s(name));
 	printf("service name of pid 0: %s\n", s(xpc_get_service_name_from_pid(0)));
 	printf("is xpcservice: %d\n", xpc_is_xpcservice());
+	const char *specs[] = { "system/com.apple.nonexistent", "gui/501/com.pearos.nonexistent", "user/501/x", "pid/1/y", "loginwindow/z", "gui/abc/x", "bogus/1/x", "system", "gui/501", NULL };
+	for (int k = 0; specs[k]; k++) {
+		xb sv = xpc_service_create_from_specifier(specs[k], NULL);
+		printf("specifier %s: %s", specs[k], sv ? "service" : "NULL");
+		if (sv) printf(", token length %zu, kickstart %d, attach %d", strlen(xpc_service_get_rendezvous_token(sv)), xpc_service_kickstart(sv, 0, 0), xpc_service_attach(sv, 0, 1));
+		printf("\n");
+	}
+	xb svc = xpc_service_create(1, "com.pearos.test", 0, NULL);
+	printf("service create: token %s, kickstart_with_flags %d, attach_with_flags %d\n", xpc_service_get_rendezvous_token(svc), xpc_service_kickstart_with_flags(svc, 3), xpc_service_attach_with_flags(svc, 1));
+	char ident[0x80] = "x";
+	printf("identifier for token 1: %d, uid %d\n", xpc_get_service_identifier_for_token(1, ident), (int)xpc_get_service_uid_for_token(1));
 	xb lw = xpc_dictionary_create(NULL, NULL, 0);
 	printf("add_bundle_with_lwcr: %d\n", xpc_add_bundle_with_lwcr(root, 0, lw));
 	return 0;
