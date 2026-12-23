@@ -61,6 +61,14 @@ DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/session_test > $T/session.ours 2> $
 report "session_test" $T/session.apple $T/session.ours $o
 grep "not implemented" $T/session.ours.err | sort | uniq -c
 
+# peer requirements checked against a peer (the test is its own peer: a listener and a client of its endpoint)
+clang -w -O0 -fblocks $D/peer_test.c -o $T/peer_test || exit 1
+codesign -f -s - --entitlements $T/session.entitlements $T/peer_test || exit 1
+$T/peer_test > $T/peer.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/peer_test > $T/peer.ours 2> $T/peer.ours.err; o=$?
+report "peer_test" $T/peer.apple $T/peer.ours $o
+grep "not implemented" $T/peer.ours.err | sort | uniq -c
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?
