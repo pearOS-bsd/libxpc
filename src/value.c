@@ -534,6 +534,8 @@ void xpc_dispose_contents(xpc_object_t o)
 		xpc_pipe_dispose(o);
 	} else if (IS(o, transaction)) {
 		xpc_transaction_object_dispose(o);
+	} else if (IS(o, event_publisher)) {
+		xpc_event_publisher_dispose(o);
 	} else if (IS(o, rich_error)) {
 		free(((struct xpc_rich_error_s *)o)->s);
 	} else if (IS(o, session) || IS(o, listener) || IS(o, peer_requirement)) {

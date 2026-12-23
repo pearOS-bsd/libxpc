@@ -31,7 +31,7 @@ typedef struct xpc_obj *xpc_pipe_t;
 	X(data, 0x8000) X(string, 0x9000) X(uuid, 0xa000) X(fd, 0xb000) X(shmem, 0xc000) X(mach_send, 0xd000) X(array, 0xe000) \
 	X(dictionary, 0xf000) X(error, 0x10000) X(connection, 0x11000) X(endpoint, 0x12000) X(serializer, 0x13000) X(pipe, 0x14000) \
 	X(mach_recv, 0x15000) X(bundle, 0x16000) X(service, 0x17000) X(service_instance, 0x18000) X(activity, 0x19000) X(file_transfer, 0x1a000) \
-	X(transaction, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
+	X(transaction, 0) X(event_publisher, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
 
 struct objc_class;
 #define DECLCLS(n, id) extern struct objc_class OBJC_CLASS_$_OS_xpc_##n;
@@ -150,6 +150,9 @@ int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, boo
 // the services of the bundle of the process (launchd's pid domain, type 5): the look-up of a client of xpc_connection_create(name), the check-in of an XPC service
 int xpc_launchd_lookup_service(const char *name, mach_port_t *port, uint64_t flags);
 int xpc_launchd_checkin_service(const char *name, mach_port_t *port);
+int xpc_launchd_lookup_channel(const char *name, mach_port_t *port, uint64_t token);
+int xpc_launchd_routine_async(int number, xpc_object_t d, mach_port_t reply_port);
+void xpc_event_publisher_dispose(xpc_object_t o);
 xpc_connection_t xpc_connection_create_internal_listener(const char *name, dispatch_queue_t target);
 void xpc_uncork_domain(void);
 bool xpc_services_unavailable(void);

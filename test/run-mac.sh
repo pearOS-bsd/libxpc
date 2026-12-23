@@ -225,4 +225,11 @@ clang -w -O0 $D/service_names_test.c -o $T/svn || rc=1
 $T/svn $T/svc/App.app > $T/svn.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/svn $T/svc/App.app > $T/svn.ours 2>&1
 if diff $T/svn.apple $T/svn.ours > $T/diff; then echo "== bundles, bootstrap, service names: same output as Apple's"; else echo "== bundles, bootstrap, service names: DIFFERENT"; cat $T/diff; rc=1; fi
+# event publisher: a publisher job (EventMonitor) fires events to a subscriber job (LaunchEvents), the four pairs of Apple's library and ours print the same lines
+cp -R $D/publisher $T/pub && ( cd $T/pub && OURS=$T/lib sh run.sh > $T/pub.out 2>&1 )
+for k in "subscriber apple, publisher ours" "subscriber ours, publisher apple" "subscriber ours, publisher ours"; do
+	awk '$0 == "== subscriber apple, publisher apple" {p=1; next} /^==/ {p=0} p' $T/pub.out > $T/pub.base
+	awk -v k="== $k" '$0 == k {p=1; next} /^==/ {p=0} p' $T/pub.out > $T/pub.one
+	if diff $T/pub.base $T/pub.one > $T/diff && [ -s $T/pub.base ]; then echo "== event publisher, $k: same output as Apple's pair"; else echo "== event publisher, $k: DIFFERENT"; cat $T/diff; rc=1; fi
+done
 exit $rc

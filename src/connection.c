@@ -46,6 +46,7 @@ struct conn {
 	uint64_t lookup_flags;		// what the connection tells launchd when it looks the service up
 	unsigned char instance[16];
 	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
+	uint64_t channel_token;		// ... and a client with a token reaches the subscriber of that event (xpc_event_publisher_fire)
 	bool svc_client;		// xpc_connection_create(name): a service of the bundle of the process (launchd's pid domain), not a mach service
 	bool svc_listener;		// the listener of an XPC service (xpc_main): checks in with type 6, not 7
 	uint8_t bs_type;		// xpc_connection_set_bs_type: 0 none, 1 TBD, 2 launching endpoint, 3 non-launching endpoint
@@ -333,7 +334,7 @@ static bool connect_locked(struct conn *c)
 	for (int attempt = 0; attempt < 2; attempt++) {
 		if (!c->service) {
 			if (c->kind != CLIENT_NAMED) return false;
-			int e = c->svc_client ? xpc_launchd_lookup_service(c->name, &c->service, c->lookup_flags) : xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
+			int e = c->svc_client ? xpc_launchd_lookup_service(c->name, &c->service, c->lookup_flags) : c->event_channel ? xpc_launchd_lookup_channel(c->name, &c->service, c->channel_token) : xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
 			if (e) {
 				if (!c->reason) asprintf(&c->reason, "Connection init failed at lookup with error %d - %s", e, xpc_strerror(e));
 				return false;
@@ -778,9 +779,9 @@ XPC_EXPORT void xpc_connection_set_privileged(xpc_connection_t x)
 }
 XPC_EXPORT void xpc_connection_set_event_channel(xpc_connection_t x, uint64_t channel)
 {
-	(void)channel;
 	if (C(x)->kind == PEER) xpc_api_misuse("Can't set event channel on peer connection");
 	C(x)->event_channel = true;
+	C(x)->channel_token = channel;
 }
 XPC_EXPORT void xpc_connection_set_finalizer_f(xpc_connection_t c, void (*f)(void *)) { C(c)->finalizer = f; }
 XPC_EXPORT void xpc_connection_set_target_uid(xpc_connection_t c, uid_t uid) { C(c)->target_uid = uid; }

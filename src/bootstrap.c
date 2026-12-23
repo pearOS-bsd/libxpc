@@ -243,6 +243,14 @@ int xpc_launchd_lookup_service(const char *name, mach_port_t *port, uint64_t fla
 	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
 	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
 }
+// libxpc: a client with an event channel (xpc_connection_set_event_channel(connection, token): the publisher of an event stream firing the event of token) looks the
+// stream up with flags 0x10 and the token as "lookup-handle" (__xpc_connection_bootstrap_look_up_slow)
+int xpc_launchd_lookup_channel(const char *name, mach_port_t *port, uint64_t token)
+{
+	xpc_object_t d = request_type(name, 0x10, 7);
+	xpc_dictionary_set_uint64(d, "lookup-handle", token);
+	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
+}
 // libxpc: __xpc_activate_endpoint(label, 6, 0, flags): the listener of an XPC service checks in as {type 6, handle 0, flags 0, name}, routine 0x325
 int xpc_launchd_checkin_service(const char *name, mach_port_t *port)
 {
@@ -475,6 +483,12 @@ XPC_EXPORT void *vproc_swap_integer(void *vproc, int key, const int64_t *in, int
 	return r;
 }
 
+// libxpc: __xpc_event_routine_async: the request is sent with a send-once right of reply_port, the answer comes to the port (xpc_pipe_routine_async)
+int xpc_launchd_routine_async(int number, xpc_object_t d, mach_port_t reply_port)
+{
+	if (!MACH_PORT_VALID(bootstrap_port)) return EPIPE;
+	return xpc_send(bootstrap_port, MACH_MSG_TYPE_COPY_SEND, reply_port, MACH_MSG_TYPE_MAKE_SEND_ONCE, 0x40000000 | number, d, 0, 0) ? EPIPE : 0;
+}
 /* ---- launchd routines used by other files: a routine of launchd's bootstrap port; 0 or launchd's error, *reply is the answer on success ---- */
 int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply) { return event_routine(number, d, reply); }
 
