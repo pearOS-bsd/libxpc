@@ -225,7 +225,13 @@ static void array_set_owned(xpc_object_t o, size_t i, xpc_object_t v)
 XPC_EXPORT void xpc_array_set_value(xpc_object_t a, size_t i, xpc_object_t v) { array_set_owned(a, i, xpc_retain(v)); }
 XPC_EXPORT void xpc_array_append_value(xpc_object_t a, xpc_object_t v) { array_set_owned(a, XPC_ARRAY_APPEND, xpc_retain(v)); }
 XPC_EXPORT size_t xpc_array_get_count(xpc_object_t o) { return array(o) ? array(o)->n : 0; }
-XPC_EXPORT xpc_object_t xpc_array_get_value(xpc_object_t o, size_t i) { return array(o) && i < array(o)->n ? array(o)->v[i] : NULL; }
+// not an array: NULL; an index at or beyond the count: misuse (decompiled, measured: Apple's library aborts on xpc_array_get_value(a, 9) of a 1-element array)
+XPC_EXPORT xpc_object_t xpc_array_get_value(xpc_object_t o, size_t i)
+{
+	if (!array(o)) return NULL;
+	if (i >= array(o)->n) xpc_api_misuse("Attempt to access an out-of-bounds index.");
+	return array(o)->v[i];
+}
 XPC_EXPORT bool xpc_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t))
 {
 	struct xpc_array_s *a = array(o);
