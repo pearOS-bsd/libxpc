@@ -9,7 +9,9 @@
 // pearOS has no UserEventAgent and no dasd: nothing ever sends an event, an activity with criteria stays in the state WAIT and its handler is not called
 // (the same as an unmanaged process on the Mac, measured with test/activity_test.c); an activity registered with XPC_ACTIVITY_CHECK_IN gets its
 // handler called once with the state CHECK_IN, as on the Mac.  There is no scheduler here.
-// Not done: the control channel (xpc_activity_run/list/debug, stream com.apple.xpc.activity.control), the events of the unmanaged service (no server
+// The control channel (xpc_activity_run/list/debug) is Apple's: a connection to com.apple.xpc.activity.control on a suspended queue below the activity queue; an
+// event of the stream com.apple.xpc.activity.control with _ReplyEndpoint replaces that connection (the managed case).
+// Not done: the events of the unmanaged service (no server
 // known), the run loop reason of CoreFoundation while an activity runs, the criteria checks of the later states that only dasd makes.
 #include "internal.h"
 
@@ -310,12 +312,13 @@ static void reg_set_criteria(struct registration *r, struct activity *a, xpc_obj
 
 /* ---- the events of the stream ---- */
 static void event_handler_of_connection(xpc_object_t event, xpc_object_t conn_event_dict, uint64_t seqno, xpc_connection_t conn, bool unmanaged);
+static void setup_control_channel(xpc_object_t event);
 static void dispatch_event(xpc_object_t event, xpc_object_t uconn)
 {
 	bool unmanaged = uconn != NULL;
 	const char *name = xpc_dictionary_get_string(event, unmanaged ? "name" : _xpc_event_key_name);
 	if (!name) return;
-	if (!unmanaged && !strcmp(name, "com.apple.xpc.activity.control")) return;	// the control channel is not done
+	if (!unmanaged && !strcmp(name, "com.apple.xpc.activity.control")) { setup_control_channel(event); return; }
 	xpc_object_t txn = os_transaction_create(name);
 	uint64_t seqno = xpc_dictionary_get_uint64(event, "_SequenceNumber");
 	xpc_object_t endpoint = unmanaged ? NULL : xpc_dictionary_get_value(event, "_ReplyEndpoint");
@@ -565,3 +568,86 @@ void xpc_activity_dispose(xpc_object_t o)
 	if (a->conn) { xpc_connection_cancel(a->conn); xpc_release(a->conn); }
 	if (a->criteria && a->criteria != CHECK_IN) xpc_release(a->criteria);
 }
+
+// ---- the control channel (decompiled: __xpc_activity_create_control_channel, __xpc_activity_setup_control_channel, xpc_activity_run/list/debug)
+static dispatch_queue_t control_queue;
+static xpc_connection_t control_connection;
+static pthread_once_t control_once = PTHREAD_ONCE_INIT;
+extern dispatch_queue_t dispatch_queue_create_with_target(const char *label, dispatch_queue_attr_t attr, dispatch_queue_t target);
+
+static pthread_once_t queue_once = PTHREAD_ONCE_INIT;
+static void control_queue_fn(void)
+{
+	control_queue = dispatch_queue_create_with_target("com.apple.xpc.activity.control", NULL, aq);
+	dispatch_suspend(control_queue);
+}
+static void control_once_fn(void)
+{
+	pthread_once(&queue_once, control_queue_fn);
+	if (control_connection) return;	// the channel of the managed case is there
+	xpc_connection_t c = xpc_connection_create_mach_service("com.apple.xpc.activity.control", control_queue, 0);
+	xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; });
+	control_connection = c;
+	xpc_connection_activate(c);
+	dispatch_resume(control_queue);
+}
+static void create_control_channel(void) { init(); pthread_once(&control_once, control_once_fn); }
+
+static void setup_control_channel(xpc_object_t event)
+{
+	if (!managed) xpc_api_misuse("assertion failure: \"!_xpc_activity_is_unmanaged()\" -> 0");
+	if (control_queue && control_connection) {
+		xpc_connection_cancel(control_connection);
+		xpc_release(control_connection);
+		dispatch_suspend(control_queue);
+	}
+	pthread_once(&queue_once, control_queue_fn);	// Apple's queue exists by then (its stream handler ran after the first use); a managed process that never used the channel has none yet
+	xpc_object_t ep = xpc_dictionary_get_value(event, "_ReplyEndpoint");
+	xpc_connection_t c = ep ? xpc_connection_create_from_endpoint(ep) : NULL;
+	if (!c) { control_connection = NULL; return; }
+	xpc_connection_set_target_queue(c, control_queue);
+	xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; });
+	xpc_connection_activate(c);
+	control_connection = c;
+	dispatch_resume(control_queue);
+}
+
+// the reply of the scheduler: {Result: int64}; an error object answers 5 (EIO)
+static void control_send(xpc_object_t msg, void (^done)(xpc_object_t reply))
+{
+	dispatch_async(control_queue, ^{
+		xpc_connection_send_message_with_reply(control_connection, msg, aq, ^(xpc_object_t r) { done(r); });
+		xpc_release(msg);
+	});
+}
+static int result_of(xpc_object_t r) { int64_t v = xpc_dictionary_get_int64(r, "Result"); return r->isa == XT(dictionary) ? (int)v : 5; }
+
+XPC_EXPORT void xpc_activity_run(const char *identifier, void (^handler)(int result))
+{
+	create_control_channel();
+	xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_string(m, "Command", "Run");
+	xpc_dictionary_set_string(m, "Identifier", identifier);
+	handler = Block_copy(handler);
+	control_send(m, ^(xpc_object_t r) { handler(result_of(r)); });
+}
+XPC_EXPORT void xpc_activity_list(const char *identifier, void (^handler)(xpc_object_t list))
+{
+	create_control_channel();
+	xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_string(m, "Command", "List");
+	if (identifier) xpc_dictionary_set_string(m, "Identifier", identifier);
+	handler = Block_copy(handler);
+	control_send(m, ^(xpc_object_t r) { handler(xpc_dictionary_get_value(r, "List")); });
+}
+XPC_EXPORT void xpc_activity_debug(const char *identifier, uint64_t flags, void (^handler)(int result))
+{
+	create_control_channel();
+	xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_string(m, "Command", "Debug");
+	xpc_dictionary_set_string(m, "Identifier", identifier);
+	xpc_dictionary_set_uint64(m, "Flags", flags);
+	handler = Block_copy(handler);
+	control_send(m, ^(xpc_object_t r) { handler(result_of(r)); });
+}
+XPC_EXPORT void xpc_activity_set_network_threshold(void) {}

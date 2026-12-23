@@ -14,6 +14,7 @@ int main(int argc, char **argv)
 		line[strcspn(line, "\n")] = 0;
 		void *p = dlsym(RTLD_DEFAULT, line);
 		if (!p) { printf("%s\tMISSING\n", line); continue; }
+		if (strstr(line, "INTERVAL_")) { printf("%s\tINT64\t%lld\n", line, *(long long *)p); continue; }	// values, not pointers
 		if (sigsetjmp(jb, 1)) { printf("%s\tPTR-NOT-STRING\n", line); continue; }
 		const char *s = *(const char **)p;
 		if (!s) { printf("%s\tNULL\n", line); continue; }
