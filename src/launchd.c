@@ -704,3 +704,70 @@ XPC_EXPORT xpc_object_t launch_copy_busy_extension_instances(const char **names,
 	xpc_release(d);
 	return r;
 }
+
+/* ---- bootstrap subsets and the loginwindow's own calls (not run on a live system: they change launchd's state) ---- */
+extern mach_port_t _xpc_dictionary_extract_mach_send(xpc_object_t, const char *);
+XPC_EXPORT kern_return_t bootstrap_subset(mach_port_t bp, mach_port_t requestor, mach_port_t *subset)
+{
+	xpc_object_t d = xpc_dictionary_create_empty(), reply = NULL;
+	xpc_dictionary_set_uint64(d, "type", 7);
+	xpc_dictionary_set_uint64(d, "handle", 0);
+	xpc_dictionary_set_mach_send(d, "domain-port", bp);
+	if (mach_port_mod_refs(mach_task_self(), requestor, MACH_PORT_RIGHT_SEND, 1)) { xpc_release(d); return 0x11; }
+	xpc_dictionary_set_mach_send(d, "reqport", requestor);
+	int err = xpc_launchd_routine(0xc9, d, &reply);
+	if (reply) { *subset = _xpc_dictionary_extract_mach_send(reply, "subsetport"); xpc_release(reply); }
+	mach_port_deallocate(mach_task_self(), requestor);
+	xpc_release(d);
+	return err;
+}
+XPC_EXPORT int create_and_switch_to_per_session_launchd(uid_t uid, int flags)
+{
+	(void)uid;
+	xpc_object_t d = request_type(7, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "flags", (uint64_t)(int64_t)flags);
+	int err = _xpc_domain_routine(0x337, d, &reply), r;
+	if (err) { syslog(LOG_ERR, "Could not switch to per-user context: %d: %s", err, xpc_strerror(err)); r = -1; }
+	else { xpc_release(reply); r = 1; }
+	xpc_release(d);
+	return r;
+}
+XPC_EXPORT void load_launchd_jobs_at_loginwindow_prompt(void)
+{
+	xpc_object_t d = request_type(7, 0), reply = NULL;
+	xpc_dictionary_set_uint64(d, "uid", (uint32_t)-1);
+	int err = _xpc_domain_routine(0x337, d, &reply);
+	if (err) syslog(LOG_ERR, "Could not load launchd jobs at loginwindow prompt: %d: %s", err, xpc_strerror(err));
+	else {
+		mach_port_t port = _xpc_dictionary_extract_mach_send(reply, "port");
+		if (MACH_PORT_VALID(port)) {
+			task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, port);
+			bootstrap_port = port;
+		} else syslog(LOG_ERR, "Bad response from launchd.");
+		xpc_release(reply);
+	}
+	xpc_release(d);
+}
+XPC_EXPORT xpc_object_t place_hold_on_real_loginwindow(void)
+{
+	xpc_object_t d = request_type(1, 0), reply = NULL;
+	mach_port_t port = MACH_PORT_NULL;
+	mach_port_options_t o = { .flags = 0x6 };
+	(void)o;
+	mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
+	extern xpc_object_t xpc_mach_recv_create(mach_port_t);
+	xpc_object_t recv = xpc_mach_recv_create(port);
+	xpc_dictionary_set_mach_send(d, "port", port);
+	xpc_dictionary_set_string(d, "name", "com.apple.loginwindow");
+	int err = _xpc_service_routine(0x2cd, d, &reply);
+	xpc_release(d);
+	if (err) { syslog(LOG_ERR, "Could not place hold on loginwindow: %d: %s", err, xpc_strerror(err)); xpc_release(recv); return NULL; }
+	if (reply) xpc_release(reply);
+	return recv;
+}
+// bootstrap_lookup_children is not implemented in Apple's library either: it stops the process ("Unimplemented routine")
+XPC_EXPORT kern_return_t bootstrap_lookup_children(void)
+{
+	fprintf(stderr, "Unimplemented routine: %s\n", "bootstrap_lookup_children");
+	__builtin_trap();
+}
