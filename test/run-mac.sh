@@ -125,4 +125,9 @@ for pair in apple:apple apple:ours ours:apple ours:ours; do
 	if [ $pair = apple:apple ]; then echo "-- Apple client, Apple server (exit $o)"; cat $T/c.$pair; echo "-- server:"; cat $T/s.$pair; [ $o = 0 ] || rc=1
 	else report "$c client, $s server" $T/c.apple:apple $T/c.$pair $o; report "$c client, $s server: server side" $T/s.apple:apple $T/s.$pair 0; fi
 done
+# xpc_activity: the names in an unmanaged process (no scheduler answers), same output as Apple's
+clang -w -O1 $D/activity_names_test.c -o $T/actn || rc=1
+$T/actn > $T/actn.apple 2>&1
+DYLD_LIBRARY_PATH=$T/lib $T/actn > $T/actn.ours 2>&1
+if diff $T/actn.apple $T/actn.ours > $T/diff; then echo "== xpc_activity names: same output as Apple's"; else echo "== xpc_activity names: DIFFERENT"; cat $T/diff; rc=1; fi
 exit $rc
