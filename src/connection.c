@@ -75,12 +75,22 @@ static struct conn *conn_new(int kind, const char *name, dispatch_queue_t target
 	return c;
 }
 
+// The handler that is running may replace itself (libsystem_containermanager does it on the invalid event: xpc_connection_set_event_handler from inside the old
+// block): a call holds a reference of the block for its duration (crash of Finder and Calculator under our library: the block was freed under its own feet).
+static void call_handler(struct conn *c, xpc_object_t event)
+{
+	pthread_mutex_lock(&c->lock);
+	xpc_handler_t h = c->handler ? Block_copy(c->handler) : NULL;
+	pthread_mutex_unlock(&c->lock);
+	if (h) { h(event); Block_release(h); }
+}
+
 // runs the event handler on the connection's queue
 static void deliver(struct conn *c, xpc_object_t event)	// takes a reference of event
 {
 	_os_object_retain(c);
 	dispatch_async(c->q, ^{
-		if (c->handler) c->handler(event);
+		call_handler(c, event);
 		xpc_release(event);
 		_os_object_release(c);
 	});
@@ -159,7 +169,7 @@ static void on_receive(struct conn *c, mach_port_t port)
 			if (listener) {
 				struct conn *p = peer_new(c, r.ports[0], r.ports[1]);
 				// the listener's handler gets the new connection; it must resume it
-				if (c->handler) c->handler(OBJ(p));
+				call_handler(c, OBJ(p));
 				xpc_release(OBJ(p));
 			} else {
 				destroy_receive(r.ports[0]);
@@ -185,7 +195,7 @@ static void on_receive(struct conn *c, mach_port_t port)
 				d->token = r.token;
 				d->has_token = true;
 				c->token = r.token;
-				if (c->handler) c->handler(r.msg);
+				call_handler(c, r.msg);
 				xpc_release(r.msg);
 			} else if (listener && r.msg->isa == XT(dictionary) && MACH_PORT_VALID(r.reply)) {
 				// a message of an xpc pipe (no handshake): the listener gets a connection of its own for it, as Apple's libxpc does
@@ -198,7 +208,7 @@ static void on_receive(struct conn *c, mach_port_t port)
 				d->token = r.token;
 				d->has_token = true;
 				p->token = r.token;
-				if (c->handler) c->handler(OBJ(p));
+				call_handler(c, OBJ(p));
 				deliver(p, r.msg);	// gives the reference of the message away
 				xpc_release(OBJ(p));
 			} else {
@@ -335,8 +345,11 @@ XPC_EXPORT xpc_object_t xpc_endpoint_create(xpc_connection_t x)
 XPC_EXPORT void xpc_connection_set_event_handler(xpc_connection_t x, xpc_handler_t h)
 {
 	struct conn *c = C(x);
+	xpc_handler_t nh = h ? Block_copy(h) : NULL;
+	pthread_mutex_lock(&c->lock);
 	xpc_handler_t old = c->handler;
-	c->handler = h ? Block_copy(h) : NULL;
+	c->handler = nh;
+	pthread_mutex_unlock(&c->lock);
 	if (old) Block_release(old);
 }
 XPC_EXPORT void xpc_connection_set_target_queue(xpc_connection_t x, dispatch_queue_t target)
