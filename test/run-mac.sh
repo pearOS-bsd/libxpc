@@ -135,4 +135,10 @@ clang -w -O1 $D/track_activity_test.c -o $T/trk || rc=1
 $T/trk > $T/trk.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/trk > $T/trk.ours 2>&1
 if diff $T/trk.apple $T/trk.ours > $T/diff; then echo "== xpc_track_activity: same output as Apple's"; else echo "== xpc_track_activity: DIFFERENT"; cat $T/diff; rc=1; fi
+# xpc_activity with a scheduler that does not answer (the mach lookup is denied): no handler call, no crash, the same as Apple's
+clang -w -O1 $D/activity_test.c -o $T/act || rc=1
+clang -w -O1 $D/sandbox_run.c -o $T/sbrun || rc=1
+$T/sbrun $T/act 3 > $T/empty.apple 2>&1
+DYLD_LIBRARY_PATH=$T/lib $T/sbrun $T/act 3 > $T/empty.ours 2>&1
+if diff $T/empty.apple $T/empty.ours > $T/diff && [ "$(tr '\n' ' ' < $T/empty.apple)" = "registered unregistered " ]; then echo "== xpc_activity without a scheduler: same as Apple's (no handler call)"; else echo "== xpc_activity without a scheduler: DIFFERENT"; cat $T/diff; rc=1; fi
 exit $rc

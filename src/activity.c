@@ -329,6 +329,7 @@ static void dispatch_event(xpc_object_t event, xpc_object_t uconn)
 			nx = a->next;
 			if (a->state == ST_CHECK_IN && a->criteria == CHECK_IN) reg_set_criteria(r, a, CHECK_IN);	// still checking in: ask launchd again
 			if (a->seqno == seqno) {
+				if (unmanaged && a->conn != uconn) continue;	// an event of another connection than the one of the activity: ignored
 				found = (struct activity *)xpc_retain((xpc_object_t)a);
 				break;
 			}
@@ -347,12 +348,25 @@ static void dispatch_event(xpc_object_t event, xpc_object_t uconn)
 	free(nm);
 	if (found) {
 		struct activity *a = found;
+		if (unmanaged) {	// the unmanaged service tells the eligibility with the event
+			xpc_object_t el = xpc_dictionary_get_value(event, "eligible");
+			if (el) set_eligible(a, el == (xpc_object_t)&_xpc_bool_true);
+		}
 		if (endpoint) xpc_retain(endpoint);
 		xpc_retain(event);
 		xpc_retain(txn);
 		dispatch_async(a->queue, ^{
 			if (!(a->flags & F_RUNNING)) { a->flags |= F_RUNNING; a->txn = xpc_retain(txn); }
 			xpc_release(txn);
+			if (unmanaged) {	// {run: true} starts it, other events only change the eligibility
+				if (xpc_dictionary_get_value(event, "run") == (xpc_object_t)&_xpc_bool_true) {
+					a->flags |= F_ELIGIBLE;
+					set_state_private(a, ST_RUN, 0);
+				}
+				xpc_release(event);
+				xpc_release((xpc_object_t)a);
+				return;
+			}
 			if (endpoint && a->conn && ((struct xpc_port_s *)endpoint)->port != a->conn_port) {
 				xpc_connection_cancel(a->conn); xpc_release(a->conn); a->conn = NULL;
 			}
