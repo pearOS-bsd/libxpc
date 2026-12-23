@@ -248,6 +248,10 @@ clang -w -O0 -fblocks $D/pipe3_test.c -o $T/pipe3_test || rc=1
 $T/pipe3_test > $T/pipe3.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/pipe3_test > $T/pipe3.ours 2>/dev/null
 if diff $T/pipe3.apple $T/pipe3.ours > $T/diff; then echo "== pipe3_test: same output as Apple's ($(wc -l < $T/pipe3.apple | tr -d ' ') lines)"; else echo "== pipe3_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/reply4swift_test.c -o $T/reply4swift_test || rc=1
+$T/reply4swift_test > $T/r4s.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/reply4swift_test > $T/r4s.ours 2>/dev/null
+if diff $T/r4s.apple $T/r4s.ours > $T/diff; then echo "== reply4swift_test: same output as Apple's ($(wc -l < $T/r4s.apple | tr -d ' ') lines)"; else echo "== reply4swift_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
 # xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
 clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
 $T/actc > $T/actc.apple 2>&1

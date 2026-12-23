@@ -303,3 +303,23 @@ XPC_EXPORT void xpc_dictionary_handoff_reply_f(xpc_object_t original, dispatch_q
 	if (MACH_PORT_VALID(p) && dispatch_mach_can_handoff_4libxpc()) dispatch_mach_handoff_reply_f(queue, p, context, function);
 	else dispatch_async_f(queue, context, function);
 }
+
+// xpc_dictionary_send_reply_4SWIFT(original, reply) (libxpc, decompiled): the reply is sent as it is when it was made by xpc_dictionary_create_reply; a plain dictionary is
+// copied into a reply of the original (Swift builds the reply as a plain dictionary)
+XPC_EXPORT void xpc_dictionary_send_reply_4SWIFT(xpc_object_t original, xpc_object_t reply)
+{
+	extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
+	extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
+	extern void xpc_dictionary_set_value(xpc_object_t, const char *, xpc_object_t);
+	if (!original || original->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type. Given: nil, required: dictionary");
+	struct xpc_dict_s *o = (void *)original;
+	if (!o->conn) xpc_api_misuse("Attempting to merge reply with non-received dictionary");
+	if (!reply || reply->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type. Given: nil, required: dictionary");
+	struct xpc_dict_s *r = (void *)reply;
+	if (!r->reply_id && MACH_PORT_VALID(r->reply_port)) { xpc_dictionary_send_reply(reply); return; }
+	if (!MACH_PORT_VALID(o->reply_port)) xpc_api_misuse("Attempting to send reply dictionary without valid reply port. Did you call xpc_dictionary_create_reply() or XPCDictionary.createReply()?");
+	xpc_object_t nr = xpc_dictionary_create_reply(original);
+	xpc_dictionary_apply(reply, ^bool(const char *k, xpc_object_t v) { xpc_dictionary_set_value(nr, k, v); return true; });
+	xpc_dictionary_send_reply(nr);
+	xpc_release(nr);
+}
