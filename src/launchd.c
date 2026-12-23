@@ -900,3 +900,50 @@ XPC_EXPORT xpc_object_t xpc_copy_bootstrap(void)
 	xpc_release(reply);
 	return r;
 }
+
+/* ---- service statistics: the records that launchd collected (libxpc: __launch_service_stats_copy_impl, routine 0x386 of the control subsystem) ---- */
+struct launch_service_stats { xpc_object_t labels; void *data; uint32_t count, dropped; };
+XPC_EXPORT int _launch_service_stats_copy_impl(const char *monitor, uint32_t capacity, struct launch_service_stats *out, int version)
+{
+	static const size_t entry_size[] = { 37, 45, 49, 51, 59 };	// the size of a record by version 2...6 (measured on macOS 26.7.2: the table of libxpc)
+	if (!out) { /* libxpc: assertion failure */ abort(); }
+	if (version < 2 || version > 6) { char b[64]; snprintf(b, sizeof b, "Unsupported service stats version %d", version); xpc_api_misuse(b); }
+	size_t es = entry_size[version - 2], size = ((size_t)capacity * 0x3b + vm_page_size - 1) & ~(vm_page_size - 1);
+	vm_address_t buf = 0;
+	if (vm_allocate(mach_task_self(), &buf, size, VM_FLAGS_ANYWHERE | VM_FLAGS_PURGABLE)) abort();
+	extern xpc_object_t xpc_shmem_create(void *, size_t);
+	xpc_object_t shmem = xpc_shmem_create((void *)buf, size), d = xpc_dictionary_create_empty(), reply = NULL;
+	xpc_dictionary_set_string(d, "monitor_id", monitor);
+	xpc_dictionary_set_value(d, "shmem", shmem);
+	xpc_release(shmem);
+	int err = control_routine(0x386, d, &reply);
+	if (err == 0) {
+		out->count = (uint32_t)xpc_dictionary_get_uint64(reply, "count");
+		out->dropped = (uint32_t)xpc_dictionary_get_uint64(reply, "dropped-count");
+		xpc_object_t labels = xpc_dictionary_get_value(reply, "labels");
+		out->labels = labels;
+		if (labels) xpc_retain(labels);
+		if (out->count) {
+			unsigned char *data = malloc(es * out->count);
+			for (uint32_t i = 0; i < out->count; i++) memcpy(data + es * i, (unsigned char *)buf + 0x3b * i, es);
+			out->data = data;
+		}
+	}
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	vm_deallocate(mach_task_self(), buf, size);
+	return err;
+}
+XPC_EXPORT int _launch_service_stats_copy_4ppse_impl(struct launch_service_stats *out, int version) { return _launch_service_stats_copy_impl("com.apple.launchd.service-stats-default", 0x1000, out, version); }
+XPC_EXPORT int _launch_job_routine_async(int routine, xpc_object_t d, mach_port_t port) { return domain_routine_async(routine, d, port); }
+XPC_EXPORT void xpc_set_event_state(const char *stream, uint64_t token, bool state)
+{
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0), reply = NULL;
+	xpc_dictionary_set_string(d, "stream", stream);
+	xpc_dictionary_set_uint64(d, "token", token);
+	xpc_dictionary_set_bool(d, "state", state);
+	int err = event_routine_dict(0x194, d, &reply);
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+	if (err) syslog(LOG_ERR, "Could not set event state: %s: %d: %s", stream, err, xpc_strerror(err));
+}

@@ -240,6 +240,14 @@ clang -w -O0 -fblocks $D/string_cache_test.c -o $T/string_cache_test || rc=1
 $T/string_cache_test > $T/string_cache.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/string_cache_test > $T/string_cache.ours 2>/dev/null
 if diff $T/string_cache.apple $T/string_cache.ours > $T/diff; then echo "== string_cache_test: same output as Apple's ($(wc -l < $T/string_cache.apple | tr -d ' ') lines)"; else echo "== string_cache_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/pipe2_test.c -o $T/pipe2_test || rc=1
+$T/pipe2_test > $T/pipe2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/pipe2_test > $T/pipe2.ours 2>/dev/null
+if diff $T/pipe2.apple $T/pipe2.ours > $T/diff; then echo "== pipe2_test: same output as Apple's ($(wc -l < $T/pipe2.apple | tr -d ' ') lines)"; else echo "== pipe2_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/pipe3_test.c -o $T/pipe3_test || rc=1
+$T/pipe3_test > $T/pipe3.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/pipe3_test > $T/pipe3.ours 2>/dev/null
+if diff $T/pipe3.apple $T/pipe3.ours > $T/diff; then echo "== pipe3_test: same output as Apple's ($(wc -l < $T/pipe3.apple | tr -d ' ') lines)"; else echo "== pipe3_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
 # xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
 clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
 $T/actc > $T/actc.apple 2>&1
