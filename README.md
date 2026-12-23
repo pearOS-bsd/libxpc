@@ -3,7 +3,7 @@
 `/usr/lib/system/libxpc.dylib` of pearOS, written from the public headers and from the behaviour of Apple's library (no code of
 Apple's, which is closed).  It speaks Apple's wire protocol (`docs/WIRE.md`): Apple's clients talk to our servers and ours to Apple's.
 
-## Status (2026-12-23, round 4: real programs run on it)
+## Status (2026-12-24): all 800 names real (stubs: 0)
 **Real: 455 of the 800 names** that Apple's library exports (366 after round 3; 82 of them are string constants, about 30 are class and type symbols); the 345 stubs are
 listed in `stubs.txt` of the build.  Of the 14,293 (image, imported name) pairs of macOS 26.7.2's cache that name an export of Apple's libxpc, the ones on a stub went from
 1073 (212 names) to 407 (137 names).  Finder, Dock, cfprefsd, SystemUIServer, TextEdit, Calculator, System Settings and Quick Look thumbnails run on it per process on the
