@@ -207,6 +207,11 @@ clang -w -O0 -fblocks $D/values2_test.c -o $T/values2 || rc=1
 $T/values2 > $T/values2.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/values2 > $T/values2.ours 2>/dev/null
 if diff $T/values2.apple $T/values2.ours > $T/diff; then echo "== values2_test: same output as Apple's ($(wc -l < $T/values2.apple | tr -d ' ') lines)"; else echo "== values2_test: DIFFERENT"; cat $T/diff; rc=1; fi
+# questions to launchd: launch_msg, launch_get_service_enabled, vproc*, routines
+clang -w -O0 -fblocks $D/launchd_test.c -o $T/launchd_test || rc=1
+$T/launchd_test > $T/launchd.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/launchd_test > $T/launchd.ours 2>/dev/null
+if diff $T/launchd.apple $T/launchd.ours > $T/diff; then echo "== launchd_test: same output as Apple's ($(wc -l < $T/launchd.apple | tr -d ' ') lines)"; else echo "== launchd_test: DIFFERENT"; cat $T/diff; rc=1; fi
 # xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
 clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
 $T/actc > $T/actc.apple 2>&1

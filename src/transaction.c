@@ -129,3 +129,11 @@ XPC_EXPORT void vproc_standby_end(void *vproc, void *handle) { (void)vproc; (voi
 extern struct xpc_bool_s _xpc_bool_false;
 XPC_EXPORT void *vproc_retain(void *vproc) { (void)vproc; return &_xpc_bool_false; }	// (Apple's library returns the object false)
 XPC_EXPORT void vproc_release(void *vproc) { (void)vproc; }
+
+// libxpc: __vproc_transaction_try_exit: the process ends when no transaction is open
+XPC_EXPORT void _vproc_transaction_try_exit(void)
+{
+	pthread_mutex_lock(&lock);
+	if (count == 0) _exit(0);
+	pthread_mutex_unlock(&lock);
+}
