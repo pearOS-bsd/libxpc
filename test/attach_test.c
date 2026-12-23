@@ -40,8 +40,9 @@ int main(void)
 	dispatch_queue_t q = dispatch_queue_create("t", NULL);
 	xpc_object_t svc = xpc_service_create_from_specifier(spec, q);
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-	__block int pid_seen = 0;
+	__block int pid_seen = 0, told = 0;
 	xpc_service_set_attach_handler(svc, ^(xpc_object_t inst) {
+		if (told++) return;	// launchd tells about the next instances too, when it likes
 		pid_seen = xpc_service_instance_get_pid(inst);
 		printf("attach handler: type %s, pid %s, host pid %d, configurable %d\n", xpc_type_get_name(xpc_get_type(inst)), pid_seen > 0 ? "set" : "unset", xpc_service_instance_get_host_pid(inst), xpc_service_instance_is_configurable(inst));
 		dispatch_semaphore_signal(sem);
@@ -50,6 +51,7 @@ int main(void)
 	snprintf(cmd, sizeof cmd, "env -u DYLD_LIBRARY_PATH launchctl kickstart gui/%d/%s >/dev/null 2>&1", getuid(), label);
 	system(cmd);
 	if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) printf("the handler was not called\n");
+	usleep(1500000);	// the events of launchd for the instance that was kicked
 	printf("handler pid is a running process: %d\n", pid_seen > 0 && kill(pid_seen, 0) == 0);
 	child("set the handler again", ^{ xpc_service_set_attach_handler(svc, ^(xpc_object_t i) {}); printf("survived\n"); });
 	xpc_service_set_attach_handler(svc, NULL);
