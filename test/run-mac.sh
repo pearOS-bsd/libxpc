@@ -102,6 +102,14 @@ $T/array_pointer_test > $T/ap.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/array_pointer_test > $T/ap.ours 2> /dev/null; o=$?
 report "array_pointer_test" $T/ap.apple $T/ap.ours $o
 
+# peer requirements checked against a peer (the test is its own peer: a listener and a client of its endpoint)
+clang -w -O0 -fblocks $D/peer_test.c -o $T/peer_test || exit 1
+codesign -f -s - --entitlements $T/session.entitlements $T/peer_test || exit 1
+$T/peer_test > $T/peer.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/peer_test > $T/peer.ours 2> $T/peer.ours.err; o=$?
+report "peer_test" $T/peer.apple $T/peer.ours $o
+grep "not implemented" $T/peer.ours.err | sort | uniq -c
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

@@ -205,27 +205,22 @@ static void on_receive(struct conn *c, mach_port_t port)
 				return;
 			}
 		} else if (r.msg && !peer_allowed(c, &r)) {
-			// the sender does not meet the requirement: libxpc cancels the connection (__xpc_connection_check_peer_requirement).  Measured: the
-			// listener's own side of it (a peer) is closed without a word to its handler; a client is told XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT
+			// the sender does not meet the requirement (libxpc: __xpc_connection_check_peer_requirement).  Measured: a peer of a listener is closed
+			// without a word to its handler; a client is told XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT and can go on (a reply of that sender is the
+			// same error), its handler is never told invalid because of it
 			drop_send(r.reply);
 			xpc_release(r.msg);
 			if (c->kind == PEER) {
 				pthread_mutex_lock(&c->lock);
 				xpc_handler_t old = c->handler;
 				c->handler = NULL;
+				c->invalid_told = true;
 				pthread_mutex_unlock(&c->lock);
 				if (old) Block_release(old);
-			} else {
-				pthread_mutex_lock(&c->lock);
-				if (!c->reason) c->reason = strdup("Peer forbidden");
-				pthread_mutex_unlock(&c->lock);
-				call_handler(c, OBJ(&_xpc_error_peer_code_signing_requirement));
+				invalidate(c);
+				return;
 			}
-			pthread_mutex_lock(&c->lock);
-			c->invalid_told = true;	// measured: the handler is not told invalid after it, or at all for a peer
-			pthread_mutex_unlock(&c->lock);
-			invalidate(c);
-			return;
+			call_handler(c, OBJ(&_xpc_error_peer_code_signing_requirement));
 		} else if (r.msg) {
 			if (!listener && r.msg->isa == XT(dictionary)) {
 				struct xpc_dict_s *d = (void *)r.msg;
@@ -567,16 +562,8 @@ static xpc_object_t answer_of(struct conn *c, struct xpc_received *r)
 {
 	if (!r->msg) return OBJ(&_xpc_error_connection_interrupted);	// the send-once right was destroyed
 	drop_send(r->reply);
-	if (!peer_allowed(c, r)) {	// a reply of a peer that does not meet the requirement: the caller gets the error, the connection goes
+	if (!peer_allowed(c, r)) {	// a reply of a sender that does not meet the requirement: the caller gets the error
 		xpc_release(r->msg);
-		_os_object_retain(c);
-		dispatch_async(c->q, ^{
-			pthread_mutex_lock(&c->lock);
-			c->invalid_told = true;
-			pthread_mutex_unlock(&c->lock);
-			invalidate(c);
-			_os_object_release(c);
-		});
 		return OBJ(&_xpc_error_peer_code_signing_requirement);
 	}
 	c->token = r->token;
