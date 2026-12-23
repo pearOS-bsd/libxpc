@@ -2,6 +2,7 @@
 // What a process can be asked about itself and its peers: entitlements (from the kernel's code signing state), the main bundle, the
 // version check behind __builtin_available.
 #include "internal.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -126,3 +127,25 @@ XPC_EXPORT bool _availability_version_check(uint32_t count, const build_version_
 
 // libxpc: a bare ret
 XPC_EXPORT void _xpc_runtime_process_has_entered_sandbox(void) {}
+
+// the code signing identity of the process of an audit token (libxpc: __xpc_copy_csops_string, csops CS_OPS_IDENTITY = 11): the blob is {magic, big endian length,
+// text}; a text longer than the first 0x408 bytes answers ERANGE and is asked again with the length.  Free the string.
+extern int csops_audittoken(pid_t pid, unsigned int ops, void *useraddr, size_t usersize, audit_token_t *token);
+XPC_EXPORT char *xpc_copy_code_signing_identity_for_token(audit_token_t *token)
+{
+	if (!token) return NULL;
+	pid_t pid = (pid_t)token->val[5];
+	uint8_t first[0x408] = { 0 };
+	if (!csops_audittoken(pid, 11, first, sizeof first, token)) {
+		uint32_t len = (uint32_t)first[4] << 24 | (uint32_t)first[5] << 16 | (uint32_t)first[6] << 8 | first[7];
+		return len >= 8 && len <= sizeof first ? strndup((char *)first + 8, len - 8) : NULL;
+	}
+	if (errno != ERANGE) return NULL;
+	uint32_t len = (uint32_t)first[4] << 24 | (uint32_t)first[5] << 16 | (uint32_t)first[6] << 8 | first[7];
+	if (len < 8 || len > 1 << 20) return NULL;
+	uint8_t *b = calloc(1, len);
+	char *r = NULL;
+	if (b && !csops_audittoken(pid, 11, b, len, token)) r = strndup((char *)b + 8, len - 8);
+	free(b);
+	return r;
+}

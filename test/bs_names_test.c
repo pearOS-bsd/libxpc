@@ -36,6 +36,9 @@ static void ep(const char *what, xpc_object_t e, unsigned char kind)
 	printf("%s: %s, kind %d\n", what, e ? xpc_type_get_name(xpc_get_type(e)) : "NULL", e ? kind : -1);
 }
 
+extern char *xpc_copy_code_signing_identity_for_token(audit_token_t *);
+#include <mach/mach.h>
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -113,6 +116,20 @@ int main(void)
 	}
 	child("seal a client", ^{ xpc_connection_bs_seal_listener(n); });
 	child("seal a non-connection", ^{ xpc_connection_bs_seal_listener((xpc_connection_t)xpc_string_create("x")); });
+	{
+		audit_token_t t; mach_msg_type_number_t cnt = TASK_AUDIT_TOKEN_COUNT;
+		task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&t, &cnt);
+		char *id = xpc_copy_code_signing_identity_for_token(&t);
+		printf("code signing identity of this process: %s\n", id ? (strncmp(id, "bs_names_test", 13) ? id : "bs_names_test...") : "NULL");
+		id = xpc_copy_code_signing_identity_for_token(&t);
+		t.val[5] = 1; id = xpc_copy_code_signing_identity_for_token(&t);
+		printf("identity of pid 1 with the token of this process: %s\n", id ? id : "NULL");
+		memset(&t, 0, sizeof t); t.val[5] = getppid(); id = xpc_copy_code_signing_identity_for_token(&t);
+		printf("identity of the parent, other fields zero: %s\n", id ? id : "NULL");
+		t.val[5] = 99999;
+		id = xpc_copy_code_signing_identity_for_token(&t);
+		printf("identity of a process that is not there: %s\n", id ? id : "NULL");
+	}
 	_xpc_runtime_process_has_entered_sandbox();
 	printf("has_entered_sandbox: ok\n");
 	child("launch_extension_check_in_live_4UIKit", ^{ launch_extension_check_in_live_4UIKit(); printf("checked in\n"); fflush(stdout); });
