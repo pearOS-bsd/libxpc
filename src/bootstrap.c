@@ -631,3 +631,14 @@ XPC_EXPORT int xpc_pipe_try_receive(mach_port_t port, xpc_object_t *msg, mach_po
 	free(h);
 	return r;
 }
+
+// libxpc: _xpc_receive_mach_msg_validate_hdr (measured over ids, remote ports and dispositions: test/validate_hdr_test.c): only the ids 0x10000000, 0x20000000, 0x30000000
+// and 0x40000000 are valid; the remote port (the reply right of the sender) must be none or a send-once right, for 0x30000000 none
+XPC_EXPORT bool xpc_receive_mach_msg_validate_hdr(mach_msg_header_t *h)
+{
+	uint32_t v = (uint32_t)h->msgh_id + 0xf0000000u;
+	uint32_t cls = (v << 4) | (v >> 28);
+	if (cls == 2) return h->msgh_remote_port == 0;	// 0x30000000
+	if (cls == 0 || cls == 1 || cls == 3) return h->msgh_remote_port == 0 || (h->msgh_bits & 0x1f) == 0x12;	// 0x10000000, 0x20000000, 0x40000000: no right, or a send-once one
+	return false;
+}
