@@ -240,6 +240,10 @@ clang -w -O0 -fblocks $D/string_cache_test.c -o $T/string_cache_test || rc=1
 $T/string_cache_test > $T/string_cache.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/string_cache_test > $T/string_cache.ours 2>/dev/null
 if diff $T/string_cache.apple $T/string_cache.ours > $T/diff; then echo "== string_cache_test: same output as Apple's ($(wc -l < $T/string_cache.apple | tr -d ' ') lines)"; else echo "== string_cache_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/format_test.c -o $T/format_test || rc=1
+$T/format_test > $T/format.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/format_test > $T/format.ours 2>/dev/null
+if diff $T/format.apple $T/format.ours > $T/diff; then echo "== format_test: same output as Apple's ($(wc -l < $T/format.apple | tr -d ' ') lines)"; else echo "== format_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
 clang -w -O0 -fblocks $D/pipe2_test.c -o $T/pipe2_test || rc=1
 $T/pipe2_test > $T/pipe2.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/pipe2_test > $T/pipe2.ours 2>/dev/null
