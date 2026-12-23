@@ -509,3 +509,48 @@ XPC_EXPORT char *xpc_get_service_name_from_pid(pid_t pid)
 	xpc_release(reply);
 	return r;
 }
+
+// libxpc: xpc_copy_bootstrap: service routine 0x2c7 {type 5, handle pid, self}: {bootstrap: dictionary, creator: data (an audit token)}; the dictionary is copied
+// with the token of the creator (__xpc_dictionary_create_bootstrap_copy); an error is logged (os_assumes) and answers NULL
+XPC_EXPORT xpc_object_t xpc_copy_bootstrap(void)
+{
+	xpc_object_t d = xpc_dictionary_create_empty(), reply = NULL;
+	xpc_dictionary_set_uint64(d, "type", 5);
+	xpc_dictionary_set_uint64(d, "handle", (uint64_t)getpid());
+	xpc_dictionary_set_bool(d, "self", true);
+	int e = xpc_launchd_routine(0x2c7, d, &reply);
+	xpc_release(d);
+	if (e) { XPC_LOG("xpc_copy_bootstrap: %d\n", e); return NULL; }
+	xpc_object_t b = xpc_dictionary_get_value(reply, "bootstrap");
+	size_t n = 0;
+	extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, size_t *);
+	const void *creator = xpc_dictionary_get_data(reply, "creator", &n);
+	if (n != sizeof(audit_token_t)) xpc_api_misuse("Bug in libxpc: Invalid audit token in bootstrap dictionary");
+	xpc_object_t copy = b ? xpc_copy(b) : xpc_dictionary_create_empty();
+	if (copy && copy->isa == XT(dictionary)) {
+		memcpy(&((struct xpc_dict_s *)copy)->token, creator, n);
+		((struct xpc_dict_s *)copy)->has_token = true;
+	}
+	xpc_release(reply);
+	return copy;
+}
+// libxpc: xpc_connection_set_bootstrap(connection, dictionary): sent in the background, service routine 0x2c6 {type 5, handle pid, name: the label of the connection, bootstrap}
+XPC_EXPORT void xpc_connection_set_bootstrap(xpc_connection_t c, xpc_object_t bootstrap)
+{
+	xpc_retain(c);
+	xpc_retain(bootstrap);
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{
+		xpc_object_t d = xpc_dictionary_create_empty(), reply = NULL;
+		xpc_dictionary_set_uint64(d, "type", 5);
+		xpc_dictionary_set_uint64(d, "handle", (uint64_t)getpid());
+		const char *label = xpc_connection_pretty_name(c);
+		xpc_dictionary_set_string(d, "name", label);
+		xpc_dictionary_set_value(d, "bootstrap", bootstrap);
+		int e = xpc_launchd_routine(0x2c6, d, &reply);
+		if (e) XPC_LOG("xpc_connection_set_bootstrap: %d\n", e);
+		if (reply) xpc_release(reply);
+		xpc_release(d);
+		xpc_release(c);
+		xpc_release(bootstrap);
+	});
+}

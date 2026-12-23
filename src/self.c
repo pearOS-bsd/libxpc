@@ -2,6 +2,7 @@
 // What a process can be asked about itself and its peers: entitlements (from the kernel's code signing state), the main bundle, the
 // version check behind __builtin_available.
 #include "internal.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -96,7 +97,13 @@ struct bundle {
 	int variant;
 	char *exe;		// property 3: the executable of the bundle
 	struct stat st;		// property 4: stat of the root
+	// libxpc: a bundle made by xpc_bundle_create_from_origin is resolved when something is asked of it (__xpc_bundle_resolve), the one of xpc_bundle_create at once
+	char *given;		// xpc_bundle_get_path: the path that was given, trailing slashes cut
+	bool resolved, sync_ok, populated;
+	xpc_object_t services;	// xpc_bundle_copy_services: the bundles of Contents/XPCServices/*.xpc
+	dispatch_queue_t cb_queue;
 };
+static void resolve(struct bundle *b);
 // the parts of a layout, indexed by the numbers of properties 8, 9, 11 and 12 (libxpc: __xpc_bundle_variant_create_subpath)
 static const char *const layout[3][8] = {
 	{ "Contents/MacOS", "Contents/Info.plist", "Contents/XPCServices", "Contents/Resources", "Contents/Library/LoginItems", "Contents/Library/LaunchAgents", "Contents/Library/LaunchDaemons", "Contents" },
@@ -110,6 +117,29 @@ static char *subpath(const char *path, int variant, int type)
 	char *r = NULL;
 	asprintf(&r, "%s%s%s", path ? path : "", path && *path ? "/" : "", sub);
 	return r;
+}
+static char *trim_slashes(const char *path)	// libxpc: __trim_trailing_slashes
+{
+	char *r = strdup(path);
+	size_t n = strlen(r);
+	while (n > 1 && r[n - 1] == '/') r[--n] = 0;
+	return r;
+}
+// libxpc: the bundle of an executable (__xpc_bundle_resolve_block_invoke, __xpc_bundle_copy_container): ".../X.app/Contents/MacOS/x" is the application X.app,
+// ".../X.framework/Versions/A/x" the framework X.framework, any other path the directory of the file
+static char *container_of_executable(const char *exe)
+{
+	char *p = strdup(exe), *a = strrchr(p, '/');
+	if (a && a != p) *a = 0;			// without the executable
+	if (strlen(p) >= 15 && !strcmp(p + strlen(p) - 15, "/Contents/MacOS")) { p[strlen(p) - 15] = 0; return p; }
+	char *b = strrchr(p, '/');
+	if (b && b != p) *b = 0;			// without Versions/A
+	if (strlen(p) >= 9 && !strcmp(p + strlen(p) - 9, "/Versions")) { p[strlen(p) - 9] = 0; return p; }
+	free(p);
+	p = strdup(exe);
+	a = strrchr(p, '/');
+	if (a && a != p) *a = 0;
+	return p;
 }
 static xpc_object_t read_plist(const char *path)
 {
@@ -147,9 +177,19 @@ static void bundle_fill(struct bundle *b, const char *path)
 }
 XPC_EXPORT xpc_object_t xpc_bundle_create(const char *path, int flags)
 {
-	(void)flags;
 	struct bundle *b = xpc_alloc(XT(bundle), sizeof *b);
-	if (path) bundle_fill(b, path);
+	if (path) {
+		b->given = trim_slashes(path);
+		if (flags & 2) {	// the path is the executable of the bundle
+			char *root = container_of_executable(b->given);
+			bundle_fill(b, root);
+			free(root);
+			free(b->origin);
+			b->origin = strdup(path);
+			b->kind = 1;
+		} else bundle_fill(b, path);
+	}
+	b->resolved = b->sync_ok = true;
 	return (xpc_object_t)b;
 }
 XPC_EXPORT xpc_object_t xpc_bundle_create_main(void)
@@ -158,6 +198,7 @@ XPC_EXPORT xpc_object_t xpc_bundle_create_main(void)
 	char exe[PATH_MAX], real[PATH_MAX];
 	uint32_t n = sizeof exe;
 	b->kind = 1;
+	b->resolved = true;
 	if (_NSGetExecutablePath(exe, &n) || !realpath(exe, real)) return (xpc_object_t)b;
 	char *m = strstr(real, "/Contents/MacOS/");
 	if (m) {
@@ -200,13 +241,134 @@ char *xpc_bundle_copy_resource_path(xpc_object_t x, const char *name, const char
 	free(res);
 	return r;
 }
-XPC_EXPORT xpc_object_t xpc_bundle_get_info_dictionary(xpc_object_t b) { return ((struct bundle *)b)->info; }
-XPC_EXPORT int xpc_bundle_get_error(xpc_object_t b) { return ((struct bundle *)b)->error; }
+static void resolve(struct bundle *b)	// libxpc: __xpc_bundle_resolve, once
+{
+	if (b->resolved) return;
+	b->resolved = true;
+	if (b->populated) {	// a populated bundle has what it was given; its executable is its path
+		if (b->given) b->path = strdup(b->given);
+		if (b->given) b->exe = strdup(b->given);
+		return;
+	}
+	if (b->given) {
+		if (b->kind == 1) { char *root = container_of_executable(b->given); bundle_fill(b, root); free(root); free(b->origin); b->origin = strdup(b->given); }
+		else bundle_fill(b, b->given);
+	}
+	if (!b->path) return;
+	// the services: Contents/XPCServices/*.xpc, each a bundle of its own (created from its real path)
+	b->services = xpc_array_create(NULL, 0);
+	char *dir = subpath(b->path, b->variant, 2);
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	while (d && (e = readdir(d))) {
+		size_t n = strlen(e->d_name);
+		if (n < 4 || strcmp(e->d_name + n - 4, ".xpc")) continue;
+		char *sub = NULL, real[PATH_MAX];
+		asprintf(&sub, "%s/%s", dir, e->d_name);
+		if (realpath(sub, real)) {
+			extern xpc_object_t xpc_bundle_create_from_origin(int, const char *);
+			struct bundle *c = (struct bundle *)xpc_bundle_create_from_origin(0, real);
+			c->sync_ok = b->sync_ok;
+			if (b->cb_queue) { c->cb_queue = b->cb_queue; dispatch_retain(c->cb_queue); }
+			xpc_array_append_value(b->services, (xpc_object_t)c);
+			xpc_release((xpc_object_t)c);
+		}
+		free(sub);
+	}
+	if (d) closedir(d);
+	free(dir);
+}
+// libxpc: xpc_bundle_create_from_origin(origin, path): an object that has only its path; the rest is read when something is asked (resolve)
+XPC_EXPORT xpc_object_t xpc_bundle_create_from_origin_with_string_cache(int origin, const char *path, xpc_object_t cache1, xpc_object_t cache2)
+{
+	(void)cache1; (void)cache2;
+	struct bundle *b = xpc_alloc(XT(bundle), sizeof *b);
+	b->kind = origin;
+	b->given = trim_slashes(path);
+	return (xpc_object_t)b;
+}
+XPC_EXPORT xpc_object_t xpc_bundle_create_from_origin(int origin, const char *path) { return xpc_bundle_create_from_origin_with_string_cache(origin, path, NULL, NULL); }
+XPC_EXPORT xpc_object_t xpc_bundle_create_with_string_cache(const char *path, int flags, xpc_object_t cache1, xpc_object_t cache2)
+{
+	struct bundle *b = (struct bundle *)xpc_bundle_create_from_origin_with_string_cache((flags >> 1) & 1, path, cache1, cache2);
+	b->sync_ok = true;
+	return (xpc_object_t)b;
+}
+// libxpc: the callback of xpc_bundle_resolve runs on the queue that was given: callback(bundle, error, context)
+XPC_EXPORT void xpc_bundle_resolve_on_queue(xpc_object_t x, dispatch_queue_t cbq, dispatch_queue_t workq, void *ctx, void (*fn)(xpc_object_t, int, void *))
+{
+	struct bundle *b = (struct bundle *)x;
+	if (b->populated) xpc_api_misuse("Attempt to resolve populated bundle.");
+	dispatch_retain(workq); dispatch_retain(cbq);
+	if (!b->cb_queue) { b->cb_queue = workq; dispatch_retain(workq); }
+	xpc_retain(x);
+	dispatch_async(workq, ^{
+		resolve(b);
+		dispatch_async(cbq, ^{ fn(x, b->error, ctx); xpc_release(x); dispatch_release(cbq); });
+		dispatch_release(workq);
+	});
+}
+XPC_EXPORT void xpc_bundle_resolve(xpc_object_t x, dispatch_queue_t cbq, void *ctx, void (*fn)(xpc_object_t, int, void *))
+{
+	xpc_bundle_resolve_on_queue(x, cbq, dispatch_get_global_queue(0, 0), ctx, fn);
+}
+XPC_EXPORT int xpc_bundle_resolve_sync(xpc_object_t x)
+{
+	struct bundle *b = (struct bundle *)x;
+	if (!b->sync_ok) xpc_api_misuse("assertion failure: \"self->_sync != 0\"");
+	resolve(b);
+	return b->error;
+}
+// libxpc: a bundle that exists in the memory only (launchd): its Info.plist and its services are what is given
+XPC_EXPORT void xpc_bundle_populate(xpc_object_t x, xpc_object_t info, xpc_object_t services)
+{
+	struct bundle *b = (struct bundle *)x;
+	if (b->kind == 2) xpc_api_misuse("Attempt to populate an unknown bundle type.");
+	if (b->cb_queue) xpc_api_misuse("Attempt to populate a non-inert bundle.");
+	b->info = info ? xpc_retain(info) : xpc_dictionary_create(NULL, NULL, 0);
+	b->services = services ? xpc_retain(services) : xpc_array_create(NULL, 0);
+	b->populated = true;
+	resolve(b);
+}
+XPC_EXPORT xpc_object_t xpc_bundle_copy_info_dictionary(xpc_object_t x)
+{
+	struct bundle *b = (struct bundle *)x;
+	resolve(b);
+	return b->info ? xpc_retain(b->info) : NULL;
+}
+XPC_EXPORT xpc_object_t xpc_bundle_copy_services(xpc_object_t x)
+{
+	struct bundle *b = (struct bundle *)x;
+	resolve(b);
+	return b->services ? xpc_retain(b->services) : NULL;
+}
+XPC_EXPORT const char *xpc_bundle_get_path(xpc_object_t x) { return ((struct bundle *)x)->given; }
+XPC_EXPORT const char *xpc_bundle_get_executable_path(xpc_object_t x) { struct bundle *b = (struct bundle *)x; resolve(b); return b->exe; }
+XPC_EXPORT xpc_object_t xpc_bundle_get_xpcservice_dictionary(xpc_object_t x)
+{
+	struct bundle *b = (struct bundle *)x;
+	resolve(b);
+	xpc_object_t v = b->info ? xpc_dictionary_get_value(b->info, "XPCService") : NULL;
+	return v && v->isa == XT(dictionary) ? v : NULL;
+}
+// libxpc: __normalize_cryptex_path: a path below a cryptex mount (/System/Volumes/Preboot/Cryptexes/OS, /private/preboot/Cryptexes/OS) loses that prefix
+XPC_EXPORT char *xpc_bundle_copy_normalized_cryptex_path(const char *path)
+{
+	static const char *const prefixes[] = { "/System/Volumes/Preboot/Cryptexes/OS", "/private/preboot/Cryptexes/OS" };
+	for (int i = 0; i < 2; i++) {
+		size_t n = strlen(prefixes[i]);
+		if (!strncmp(path, prefixes[i], n)) return strdup(path + n);
+	}
+	return strdup(path);
+}
+XPC_EXPORT xpc_object_t xpc_bundle_get_info_dictionary(xpc_object_t x) { struct bundle *b = (struct bundle *)x; resolve(b); return b->info; }
+XPC_EXPORT int xpc_bundle_get_error(xpc_object_t x) { struct bundle *b = (struct bundle *)x; resolve(b); return b->error; }
 // 0 kind, 1 given path, 2 root, 3 executable, 4 struct stat of the root, 5 and 6 and 13 nothing, 7 Info.plist, 8 login items, 9 contents,
 // 10 valid, 11 launch daemons, 12 launch agents; the paths of 8, 9, 11 and 12 are made for the call (malloc)
 XPC_EXPORT uintptr_t xpc_bundle_get_property(xpc_object_t x, int property)
 {
 	struct bundle *b = (struct bundle *)x;
+	resolve(b);
 	switch (property) {
 	case 0: return (uintptr_t)(long)b->kind;
 	case 1: return (uintptr_t)b->origin;
@@ -228,7 +390,10 @@ void xpc_bundle_dispose(xpc_object_t o)
 	free(b->path);
 	free(b->origin);
 	free(b->exe);
+	free(b->given);
 	if (b->info) xpc_release(b->info);
+	if (b->services) xpc_release(b->services);
+	if (b->cb_queue) dispatch_release(b->cb_queue);
 }
 
 /* ---- __builtin_available: is the system at least one of these versions? ---- */

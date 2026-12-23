@@ -213,4 +213,16 @@ clang -w -O1 $D/sandbox_run.c -o $T/sbrun || rc=1
 $T/sbrun $T/act 3 > $T/empty.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/sbrun $T/act 3 > $T/empty.ours 2>&1
 if diff $T/empty.apple $T/empty.ours > $T/diff && [ "$(tr '\n' ' ' < $T/empty.apple)" = "registered unregistered " ]; then echo "== xpc_activity without a scheduler: same as Apple's (no handler call)"; else echo "== xpc_activity without a scheduler: DIFFERENT"; cat $T/diff; rc=1; fi
+# XPC services: an application with an XPC service built with xpc_main (test/service), the four pairs of client and service, then the names of the bundles
+# and the service machinery (test/service_names_test.c); the service gets our library through EnvironmentVariables of its Info.plist
+cp -R $D/service $T/svc && ( cd $T/svc && OURS=$T/lib T=90 sh run4.sh > $T/svc.out 2>&1 )
+for k in "client ours, service apple" "client apple, service ours" "client ours, service ours"; do
+	awk -v k="== client apple, service apple" '$0 == k {p=1; next} /^==/ {p=0} p' $T/svc.out > $T/svc.base
+	awk -v k="== $k" '$0 == k {p=1; next} /^==/ {p=0} p' $T/svc.out > $T/svc.one
+	if diff $T/svc.base $T/svc.one > $T/diff && [ -s $T/svc.base ]; then echo "== XPC service, $k: same output as Apple's pair"; else echo "== XPC service, $k: DIFFERENT"; cat $T/diff; rc=1; fi
+done
+clang -w -O0 $D/service_names_test.c -o $T/svn || rc=1
+$T/svn $T/svc/App.app > $T/svn.apple 2>&1
+DYLD_LIBRARY_PATH=$T/lib $T/svn $T/svc/App.app > $T/svn.ours 2>&1
+if diff $T/svn.apple $T/svn.ours > $T/diff; then echo "== bundles, bootstrap, service names: same output as Apple's"; else echo "== bundles, bootstrap, service names: DIFFERENT"; cat $T/diff; rc=1; fi
 exit $rc
