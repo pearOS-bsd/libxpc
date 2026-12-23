@@ -534,7 +534,9 @@ XPC_EXPORT void *vproc_swap_integer(void *vproc, int key, const int64_t *in, int
 int xpc_launchd_routine_async(int number, xpc_object_t d, mach_port_t reply_port)
 {
 	if (!MACH_PORT_VALID(bootstrap_port)) return EPIPE;
-	return xpc_send(bootstrap_port, MACH_MSG_TYPE_COPY_SEND, reply_port, MACH_MSG_TYPE_MAKE_SEND_ONCE, 0x40000000 | number, d, 0, 0) ? EPIPE : 0;
+	int kr = xpc_send(bootstrap_port, MACH_MSG_TYPE_COPY_SEND, reply_port, MACH_MSG_TYPE_MAKE_SEND_ONCE, 0x40000000 | number, d, 0, 0);
+	XPC_LOG("routine async %x: send %x\n", number, kr);
+	return kr ? EPIPE : 0;
 }
 /* ---- launchd routines used by other files: a routine of launchd's bootstrap port; 0 or launchd's error, *reply is the answer on success ---- */
 int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply) { return event_routine(number, d, reply); }

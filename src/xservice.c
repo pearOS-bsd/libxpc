@@ -7,6 +7,8 @@
 #include <syslog.h>
 #include <pwd.h>
 #include <errno.h>
+extern int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t flags);
+extern xpc_object_t xpc_mach_send_once_create(mach_port_t name);
 
 extern xpc_object_t xpc_dictionary_create_empty(void);
 extern xpc_object_t xpc_array_create_empty(void);
@@ -21,6 +23,10 @@ struct xpc_service_s {
 	dispatch_queue_t q;
 	uint64_t handle;
 	int type, domain;
+	pthread_mutex_t lock;		// the attach port and its source
+	mach_port_t aport;		// xpc_service_set_attach_handler: where launchd tells about the instances (a guarded receive right, the guard is the service)
+	dispatch_source_t asource;
+	void (^ahandler)(xpc_object_t);
 	char name[];
 };
 #define S(x) ((struct xpc_service_s *)(x))
@@ -32,6 +38,7 @@ static struct xpc_service_s *service_create_internal(const char *name, dispatch_
 {
 	struct xpc_service_s *s = xpc_alloc(XT(service), sizeof *s + (name ? strlen(name) : 36) + 1);
 	if (!q) q = dispatch_get_global_queue(0, 0);
+	pthread_mutex_init(&s->lock, NULL);
 	s->q = q;
 	dispatch_retain(q);
 	if (name) strcpy(s->name, name);
@@ -265,4 +272,107 @@ XPC_EXPORT void xpc_service_instance_run(xpc_object_t x)
 	else xpc_release(reply);
 	xpc_release(d);
 	i->request = NULL;
+}
+
+/* ---- xpc_service_set_attach_handler: launchd tells about every instance that it starts of the service ---- */
+#ifndef MPO_CONTEXT_AS_GUARD
+#define MPO_CONTEXT_AS_GUARD 0x01
+#define MPO_QLIMIT 0x02
+#define MPO_INSERT_SEND_RIGHT 0x10
+#define MPO_STRICT 0x20
+#endif
+// libxpc: __xpc_service_attach_cancel: the guarded receive right goes with its guard, the source's reference of the service ends
+static void attach_cancel(struct xpc_service_s *s)
+{
+	if (mach_port_destruct(mach_task_self(), s->aport, -1, (mach_port_context_t)s)) syslog(LOG_ERR, "attach port destruct failed");
+	xpc_release((xpc_object_t)s);
+}
+static xpc_object_t service_instance_new(struct xpc_service_s *s, int pid, int host_pid, bool configurable, xpc_object_t request)
+{
+	struct xpc_instance_s *i = xpc_alloc(XT(service_instance), sizeof *i);
+	i->type = s->type;
+	i->pid = pid;
+	i->host_pid = host_pid;
+	i->jetsam_flags = 0;
+	i->jetsam_priority = -1;
+	i->jetsam_memlimit = 0;
+	i->configurable = configurable;
+	i->request = request;
+	i->q = dispatch_queue_create("com.apple.xpc.service-instance", NULL);
+	return (xpc_object_t)i;
+}
+// libxpc: __xpc_service_attach_event: the message of launchd {error} or {pid, hostpid, configurable}
+static void attach_event(struct xpc_service_s *s)
+{
+	xpc_object_t m = NULL;
+	int err = xpc_pipe_receive(s->aport, &m, 0);
+	if (!err) err = (int)xpc_dictionary_get_int64(m, "error");
+	if (err) {
+		if (m) xpc_release(m);
+		syslog(LOG_ERR, "Could not attach to service: %d: %s", err, xpc_strerror(err));
+		return;
+	}
+	int pid = (int)xpc_dictionary_get_int64(m, "pid"), host_pid = (int)xpc_dictionary_get_int64(m, "hostpid");
+	bool configurable = xpc_dictionary_get_bool(m, "configurable");
+	if (!s->handle && s->type == 1 && configurable) s->handle = (uint64_t)(int64_t)host_pid;
+	xpc_object_t request = NULL;
+	if (configurable) {
+		request = service_request(s);
+		xpc_dictionary_set_int64(request, "pid", pid);
+	}
+	xpc_object_t inst = service_instance_new(s, pid, host_pid, configurable, request);
+	void (^h)(xpc_object_t) = s->ahandler;
+	if (h) h(inst);
+	xpc_release(inst);
+	xpc_release(m);
+}
+XPC_EXPORT void xpc_service_set_attach_handler(xpc_object_t x, void (^handler)(xpc_object_t))
+{
+	struct xpc_service_s *s = S(x);
+	if (!handler) {
+		pthread_mutex_lock(&s->lock);
+		void (^old)(xpc_object_t) = s->ahandler;
+		s->ahandler = NULL;
+		dispatch_source_t src = s->asource;
+		pthread_mutex_unlock(&s->lock);
+		if (!old) xpc_api_misuse("Attach handler is already NULL.");
+		Block_release(old);
+		if (src) dispatch_source_cancel(src);
+		return;
+	}
+	pthread_mutex_lock(&s->lock);
+	if (!s->aport) {
+		mach_port_options_t o = { .flags = MPO_CONTEXT_AS_GUARD | MPO_QLIMIT | MPO_INSERT_SEND_RIGHT | MPO_STRICT, .mpl = { .mpl_qlimit = 6 } };
+		mach_port_t port = MACH_PORT_NULL;
+		kern_return_t kr = mach_port_construct(mach_task_self(), &o, (mach_port_context_t)s, &port);
+		if (kr || !MACH_PORT_VALID(port)) xpc_api_misuse("Kernel bug: Unexpected error from service attach port mach_port_construct()");
+		s->aport = port;
+		dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, s->q);
+		s->asource = src;
+		xpc_retain((xpc_object_t)s);
+		dispatch_set_context(src, s);
+		dispatch_source_set_event_handler_f(src, (dispatch_function_t)attach_event);
+		dispatch_source_set_cancel_handler_f(src, (dispatch_function_t)attach_cancel);
+		dispatch_activate(src);
+	}
+	pthread_mutex_unlock(&s->lock);
+	void (^nh)(xpc_object_t) = Block_copy(handler);
+	pthread_mutex_lock(&s->lock);
+	bool taken = s->ahandler == NULL;
+	if (taken) s->ahandler = nh;
+	pthread_mutex_unlock(&s->lock);
+	if (!taken) { Block_release(nh); xpc_api_misuse("Attempt to reset attach handler."); }
+	xpc_object_t d = service_request(s);
+	xpc_dictionary_set_mach_send(d, "port", s->aport);
+	mach_port_t once = MACH_PORT_NULL;
+	mach_msg_type_name_t how = 0;
+	if (!mach_port_extract_right(mach_task_self(), s->aport, MACH_MSG_TYPE_MAKE_SEND_ONCE, &once, &how) && MACH_PORT_VALID(once))
+		xpc_dictionary_set_value(d, "service-ctl-reply-port", xpc_mach_send_once_create(once));
+	int e = xpc_launchd_routine_async(0x2c0, d, MACH_PORT_NULL);
+	if (e) {
+		char *desc = xpc_copy_description(x);
+		syslog(LOG_ERR, "Could not attach to service: %d: %s:\n%s", e, xpc_strerror(e), desc);
+		free(desc);
+	}
+	xpc_release(d);
 }

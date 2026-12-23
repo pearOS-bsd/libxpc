@@ -115,5 +115,7 @@ XPC_EXPORT void xpc_dictionary_set_value_with_key_string_cache(xpc_object_t d, c
 		snprintf(buf, sizeof buf, "Given object not of required type. Given: %s, required: %s", xpc_type_get_name(cache->isa), xpc_type_get_name(XT(string_cache)));
 		xpc_api_misuse(buf);
 	}
-	xpc_dictionary_set_value(d, key, value);
+	if (!cache || !value || !key) { xpc_dictionary_set_value(d, key, value); return; }
+	if (!d || (d->isa != XT(dictionary) && d->isa != XT(error))) { xpc_dictionary_set_value(d, key, value); return; }
+	dict_put_owned_keyobj((struct xpc_dict_s *)d, xpc_string_create_cached(key, cache), xpc_retain(value));
 }

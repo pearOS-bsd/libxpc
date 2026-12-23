@@ -34,7 +34,7 @@ extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_obj
 extern void xpc_dictionary_set_value(xpc_object_t d, const char *key, xpc_object_t v);
 extern void xpc_transactions_enable(void);
 extern void xpc_track_activity(void);
-extern void xpc_connection_activate(xpc_connection_t c);
+extern void xpc_connection_activate_internal(xpc_connection_t c);
 extern void xpc_connection_set_event_handler(xpc_connection_t c, void (^h)(xpc_object_t));
 
 typedef void (*handler_t)(xpc_object_t);	// xpc_connection_handler_t of <xpc/xpc.h> is a function pointer
@@ -333,7 +333,7 @@ static void register_listener(xpc_connection_t c, handler_t handler, bool is_mai
 	}
 	if (!start_later) {
 		xpc_retain(c);
-		dispatch_async(dispatch_get_global_queue(0, 0), ^{ xpc_connection_activate(c); xpc_release(c); });
+		dispatch_async(dispatch_get_global_queue(0, 0), ^{ xpc_connection_activate_internal(c); xpc_release(c); });
 	}
 	pthread_mutex_unlock(&lst_lock);
 }
@@ -348,7 +348,7 @@ static void start_listeners(void)
 	for (size_t i = 0; other_listeners && i < xpc_array_get_count(other_listeners); i++) xpc_array_append_value(all, xpc_array_get_value(other_listeners, i));
 	if (main_listener) xpc_array_append_value(all, main_listener);
 	dispatch_async(dispatch_get_global_queue(0, 0), ^{
-		for (size_t i = 0; i < xpc_array_get_count(all); i++) xpc_connection_activate(xpc_array_get_value(all, i));
+		for (size_t i = 0; i < xpc_array_get_count(all); i++) xpc_connection_activate_internal(xpc_array_get_value(all, i));
 		xpc_release(all);
 	});
 	pthread_mutex_unlock(&lst_lock);
@@ -449,6 +449,12 @@ static void service_main(void)
 	objc_main(dict);
 }
 
+// libxpc: _xpc_bs_main (BoardServices): what xpc_main does once the main listener is there: the XPCService dictionary of the bundle, the listeners, the run loop
+XPC_EXPORT void xpc_bs_main(void)
+{
+	service_main();
+	abort();
+}
 XPC_EXPORT void xpc_main(handler_t handler)
 {
 	xpc_connection_t l = create_service_listener(NULL, NULL);

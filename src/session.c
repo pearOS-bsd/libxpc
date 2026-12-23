@@ -23,6 +23,7 @@ extern void xpc_connection_send_message_with_reply(xpc_connection_t c, xpc_objec
 extern char *xpc_connection_copy_invalidation_reason(xpc_connection_t c);
 extern void xpc_connection_set_oneshot_instance(xpc_connection_t c, const unsigned char *uuid);
 extern void xpc_connection_set_target_uid(xpc_connection_t c, uid_t uid);
+extern void xpc_connection_set_legacy(xpc_connection_t c);
 extern xpc_object_t xpc_array_create_empty(void);
 extern xpc_object_t xpc_dictionary_create_empty(void);
 extern void xpc_dictionary_set_bool(xpc_object_t d, const char *key, bool v);
@@ -581,7 +582,8 @@ XPC_EXPORT xpc_object_t xpc_listener_create(const char *service, dispatch_queue_
 {
 	if ((flags & 6) == 6) xpc_api_misuse("Cannot force the listener to be both a MachService and a XPCService");
 	dispatch_queue_t q = make_queue(target, "com.apple.listener.queue");
-	xpc_connection_t c = xpc_connection_create_mach_service(service, q, 1);
+	xpc_connection_t c = xpc_connection_create_listener(service, q);
+	if ((flags & 2) || !(flags & 4)) xpc_connection_set_legacy(c);	// libxpc: not for a listener that is an XPCService only
 	xpc_object_t l = listener_new(c, q, flags, h, error_out);
 	dispatch_release(q);
 	xpc_release(c);

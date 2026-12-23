@@ -45,6 +45,7 @@ static void put_port(struct out *o, mach_port_t port, mach_msg_type_name_t disp)
 	d->type = MACH_MSG_PORT_DESCRIPTOR;
 }
 
+extern mach_port_t xpc_mach_send_once_extract_right(xpc_object_t o);
 static void put_value(struct out *o, xpc_object_t v)
 {
 	xpc_type_t t = v->isa;
@@ -93,6 +94,10 @@ static void put_value(struct out *o, xpc_object_t v)
 	} else if (t == XT(mach_send)) {
 		put32(o, 0xd000);
 		put_port(o, ((struct xpc_port_s *)v)->port, MACH_MSG_TYPE_COPY_SEND);
+	} else if (t == XT(mach_send_once)) {
+		// libxpc: __xpc_mach_send_once_serialize: the right is taken out of the object and moved (disposition 0x12)
+		put32(o, 0x1b000);
+		put_port(o, xpc_mach_send_once_extract_right(v), MACH_MSG_TYPE_MOVE_SEND_ONCE);
 	} else if (t == XT(endpoint)) {
 		put32(o, 0x12000);
 		put_port(o, ((struct xpc_port_s *)v)->port, MACH_MSG_TYPE_COPY_SEND);
@@ -256,6 +261,7 @@ static xpc_object_t get_value(struct in *s)
 	case 0xd000: r = port_value(s, XT(mach_send)); break;
 	case 0x12000: r = port_value(s, XT(endpoint)); break;
 	case 0x15000: r = port_value(s, XT(mach_recv)); break;
+	case 0x1b000: r = port_value(s, XT(mach_send_once)); break;
 	case 0xc000: {
 		uint64_t size = get64(s);
 		mach_port_t p = get_port(s);
