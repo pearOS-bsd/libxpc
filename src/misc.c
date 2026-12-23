@@ -9,9 +9,11 @@
 
 extern mach_port_t bootstrap_port;
 
+extern void xpc_service_init(void);
 XPC_EXPORT void _libxpc_initializer(void)
 {
 	if (!MACH_PORT_VALID(bootstrap_port)) task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bootstrap_port);
+	xpc_service_init();
 }
 XPC_EXPORT void xpc_atfork_prepare(void) {}
 XPC_EXPORT void xpc_atfork_parent(void) {}

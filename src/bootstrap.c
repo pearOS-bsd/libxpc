@@ -233,6 +233,22 @@ int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, boo
 	xpc_object_t d = event_channel ? request_type(name, 0x10, 6) : request(name, 0);
 	return ask(bootstrap_port, ROUTINE_LISTENER_CHECKIN, d, XT(mach_recv), port);
 }
+// libxpc: __xpc_connection_bootstrap_look_up_slow (no mach-service flag): {type 5, handle pid, flags, name, lookup-handle 0} to routine 0x324, after the
+// pid domain was made (xpc_uncork_domain); measured with lldb on Apple's mach_msg2_internal
+int xpc_launchd_lookup_service(const char *name, mach_port_t *port, uint64_t flags)
+{
+	xpc_uncork_domain();
+	xpc_object_t d = request_type(name, flags, 5);
+	xpc_dictionary_set_uint64(d, "handle", (uint64_t)getpid());
+	xpc_dictionary_set_uint64(d, "lookup-handle", 0);
+	return ask(bootstrap_port, ROUTINE_ENDPOINT_LOOKUP, d, XT(mach_send), port);
+}
+// libxpc: __xpc_activate_endpoint(label, 6, 0, flags): the listener of an XPC service checks in as {type 6, handle 0, flags 0, name}, routine 0x325
+int xpc_launchd_checkin_service(const char *name, mach_port_t *port)
+{
+	xpc_object_t d = request_type(name, 0, 6);
+	return ask(bootstrap_port, ROUTINE_LISTENER_CHECKIN, d, XT(mach_recv), port);
+}
 static kern_return_t look_up(mach_port_t bp, const char *name, mach_port_t *sp, pid_t pid, uint64_t flags)
 {
 	XPC_LOG("bootstrap_look_up(%s)\n", name);

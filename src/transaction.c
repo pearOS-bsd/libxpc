@@ -8,6 +8,7 @@
 #include <dlfcn.h>
 #include <signal.h>
 #include <time.h>
+extern void xpc_dictionary_set_bool(xpc_object_t d, const char *key, bool v);
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int count;
@@ -28,6 +29,19 @@ static int track_dirty_flags(uint32_t flags)
 }
 static void track_dirty(void) { track_dirty_flags(1); }	// PROC_DIRTY_TRACK
 
+// an XPC service (XPC_FLAGS bit 2) tells launchd that it exits when it is clean (service routine 0x2cb {type 6, handle 0, self, yesno}); launchd then ends it
+// when its transactions are over (libxpc: _xpc_transaction_exit_clean, _xpc_transaction_interrupt_clean_exit)
+extern xpc_object_t xpc_service_create_request(void);
+static void service_exit_clean(bool yes)
+{
+	if (!(xpc_init_flags() & 4)) return;
+	xpc_object_t d = xpc_service_create_request(), reply = NULL;
+	xpc_dictionary_set_bool(d, "yesno", yes);
+	int e = xpc_launchd_routine(0x2cb, d, &reply);
+	if (e && e != 0x7c && (yes || e != 0x25)) fprintf(stderr, "libxpc: exit-clean routine: %d\n", e);
+	if (reply) xpc_release(reply);
+	xpc_release(d);
+}
 static void begin_locked(void)
 {
 	int before = count++;
@@ -79,6 +93,7 @@ XPC_EXPORT void xpc_transaction_exit_clean(void)
 	pthread_mutex_lock(&lock);
 	exit_clean = true;
 	if (!count) _exit(0);
+	service_exit_clean(true);
 	pthread_mutex_unlock(&lock);
 }
 XPC_EXPORT int xpc_transaction_try_exit_clean(void)
@@ -92,6 +107,7 @@ XPC_EXPORT void xpc_transaction_interrupt_clean_exit(void)
 {
 	pthread_mutex_lock(&lock);
 	exit_clean = false;
+	service_exit_clean(false);
 	pthread_mutex_unlock(&lock);
 }
 

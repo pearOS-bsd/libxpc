@@ -46,6 +46,8 @@ struct conn {
 	uint64_t lookup_flags;		// what the connection tells launchd when it looks the service up
 	unsigned char instance[16];
 	bool event_channel;		// xpc_connection_set_event_channel: launchd delivers events to this listener
+	bool svc_client;		// xpc_connection_create(name): a service of the bundle of the process (launchd's pid domain), not a mach service
+	bool svc_listener;		// the listener of an XPC service (xpc_main): checks in with type 6, not 7
 	uint8_t bs_type;		// xpc_connection_set_bs_type: 0 none, 1 TBD, 2 launching endpoint, 3 non-launching endpoint
 	bool no_logging;		// __xpc_connection_set_logging(c, false)
 	char *label;			// the name that sessions print (Apple: the label of the connection's queue)
@@ -331,7 +333,7 @@ static bool connect_locked(struct conn *c)
 	for (int attempt = 0; attempt < 2; attempt++) {
 		if (!c->service) {
 			if (c->kind != CLIENT_NAMED) return false;
-			int e = xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
+			int e = c->svc_client ? xpc_launchd_lookup_service(c->name, &c->service, c->lookup_flags) : xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
 			if (e) {
 				if (!c->reason) asprintf(&c->reason, "Connection init failed at lookup with error %d - %s", e, xpc_strerror(e));
 				return false;
@@ -362,6 +364,7 @@ static bool connect_locked(struct conn *c)
 XPC_EXPORT xpc_connection_t xpc_connection_create(const char *name, dispatch_queue_t target)
 {
 	struct conn *c = conn_new(name ? CLIENT_NAMED : LISTENER_ANON, name, target);
+	c->svc_client = name != NULL;
 	if (!name) {
 		c->recv = new_receive();
 		if (!c->recv || mach_port_insert_right(mach_task_self(), c->recv, c->recv, MACH_MSG_TYPE_MAKE_SEND)) abort();
@@ -373,6 +376,15 @@ XPC_EXPORT xpc_connection_t xpc_connection_create_mach_service(const char *name,
 {
 	struct conn *c = conn_new(flags & LISTENER_FLAG ? LISTENER_NAMED : CLIENT_NAMED, name, target);
 	c->flags = flags;
+	return OBJ(c);
+}
+// libxpc: __xpc_connection_create_internal_listener: the listener of an XPC service (name = the identifier of the service); xpc_main and xpc_handle_service
+// activate it, it checks in with launchd as a listener of type 6
+xpc_connection_t xpc_connection_create_internal_listener(const char *name, dispatch_queue_t target)
+{
+	struct conn *c = conn_new(LISTENER_NAMED, name, target);
+	c->flags = LISTENER_FLAG;
+	c->svc_listener = true;
 	return OBJ(c);
 }
 XPC_EXPORT xpc_connection_t xpc_connection_create_from_endpoint(xpc_endpoint_t e)
@@ -391,7 +403,7 @@ XPC_EXPORT xpc_object_t xpc_endpoint_create(xpc_connection_t x)
 	if (c->kind == LISTENER_ANON || (c->kind == LISTENER_NAMED && c->recv)) {
 		if (!mach_port_insert_right(mach_task_self(), c->recv, c->recv, MACH_MSG_TYPE_MAKE_SEND)) p = c->recv;
 	} else if (c->kind == CLIENT_NAMED || c->kind == CLIENT_ENDPOINT) {
-		if (!c->service && c->kind == CLIENT_NAMED) xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL);
+		if (!c->service && c->kind == CLIENT_NAMED) { if (c->svc_client) xpc_launchd_lookup_service(c->name, &c->service, c->lookup_flags); else xpc_launchd_lookup(c->name, &c->service, c->lookup_flags, c->target_uid, c->lookup_flags & 0x24 ? c->instance : NULL); }
 		if (c->service && !mach_port_mod_refs(mach_task_self(), c->service, MACH_PORT_RIGHT_SEND, 1)) p = c->service;
 	}
 	pthread_mutex_unlock(&c->lock);
@@ -425,7 +437,7 @@ XPC_EXPORT void xpc_connection_activate(xpc_connection_t x)
 	bool failed = false;
 	if (!c->cancelled) {
 		if (c->kind == LISTENER_NAMED) {
-			if (!c->recv && xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel)) failed = true;	// (a sealed listener checked in already)
+			if (!c->recv && (c->svc_listener ? xpc_launchd_checkin_service(c->name, &c->recv) : xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel))) failed = true;	// (a sealed listener checked in already)
 			else listen_locked(c);
 		} else if (c->kind == LISTENER_ANON) {
 			listen_locked(c);
@@ -827,7 +839,7 @@ XPC_EXPORT xpc_object_t xpc_connection_bs_seal_listener(xpc_connection_t x)
 	struct conn *c = C(x);
 	if (c->kind != LISTENER_ANON && c->kind != LISTENER_NAMED) xpc_api_misuse("Sealing is only possible for listeners.");
 	pthread_mutex_lock(&c->lock);
-	bool failed = c->kind == LISTENER_NAMED && !c->recv && xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel);
+	bool failed = c->kind == LISTENER_NAMED && !c->recv && (c->svc_listener ? xpc_launchd_checkin_service(c->name, &c->recv) : xpc_launchd_checkin(c->name, &c->recv, c->flags, c->event_channel));
 	pthread_mutex_unlock(&c->lock);
 	return failed ? NULL : xpc_endpoint_create(x);
 }

@@ -147,6 +147,13 @@ void xpc_activity_dispose(xpc_object_t o);	// activity.c
 // bootstrap.c
 int xpc_launchd_lookup(const char *name, mach_port_t *port, uint64_t flags, uid_t uid, const unsigned char *instance);
 int xpc_launchd_checkin(const char *name, mach_port_t *port, uint64_t flags, bool event_channel);
+// the services of the bundle of the process (launchd's pid domain, type 5): the look-up of a client of xpc_connection_create(name), the check-in of an XPC service
+int xpc_launchd_lookup_service(const char *name, mach_port_t *port, uint64_t flags);
+int xpc_launchd_checkin_service(const char *name, mach_port_t *port);
+xpc_connection_t xpc_connection_create_internal_listener(const char *name, dispatch_queue_t target);
+void xpc_uncork_domain(void);
+bool xpc_services_unavailable(void);
+uint64_t xpc_init_flags(void);
 
 int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply);	// a routine of launchd on the bootstrap port: 0 or its error
 char *xpc_strerror(int e);

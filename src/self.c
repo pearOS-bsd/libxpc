@@ -190,6 +190,16 @@ XPC_EXPORT xpc_object_t xpc_bundle_create_main(void)
 	if (!b->info) b->error = 2;
 	return (xpc_object_t)b;
 }
+// libxpc: _xpc_bundle_copy_resource_path (not exported): "<resources>/<name>.<type>" after the bundle was resolved, NULL without a bundle
+char *xpc_bundle_copy_resource_path(xpc_object_t x, const char *name, const char *type)
+{
+	struct bundle *b = (struct bundle *)x;
+	if (!b->path) return NULL;
+	char *res = subpath(b->path, b->variant, 3), *r = NULL;
+	asprintf(&r, "%s/%s.%s", res, name, type);
+	free(res);
+	return r;
+}
 XPC_EXPORT xpc_object_t xpc_bundle_get_info_dictionary(xpc_object_t b) { return ((struct bundle *)b)->info; }
 XPC_EXPORT int xpc_bundle_get_error(xpc_object_t b) { return ((struct bundle *)b)->error; }
 // 0 kind, 1 given path, 2 root, 3 executable, 4 struct stat of the root, 5 and 6 and 13 nothing, 7 Info.plist, 8 login items, 9 contents,
