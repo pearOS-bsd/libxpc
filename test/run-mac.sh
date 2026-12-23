@@ -90,6 +90,12 @@ $T/handoff_test > $T/hand.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/handoff_test > $T/hand.ours 2> /dev/null; o=$?
 report "handoff_test" $T/hand.apple $T/hand.ours $o
 
+# xpc_copy_entitlement_for_token with a NULL name (BiomeFoundation) and a token of -1
+clang -w -O0 $D/entitlement_test.c -o $T/entitlement_test || exit 1
+$T/entitlement_test > $T/ent.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/entitlement_test > $T/ent.ours 2> /dev/null; o=$?
+report "entitlement_test" $T/ent.apple $T/ent.ours $o
+
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
 clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?

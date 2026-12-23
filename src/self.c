@@ -31,6 +31,7 @@ static xpc_object_t entitlements(pid_t pid, audit_token_t *token)
 }
 static xpc_object_t one_entitlement(xpc_object_t d, const char *name)
 {
+	if (d && !name) return d;	// no name: all of them (Apple's: the dictionary itself; BiomeFoundation asks so and crashed on a NULL key)
 	xpc_object_t v = d ? xpc_dictionary_get_value(d, name) : NULL;
 	if (v) xpc_retain(v);
 	if (d) xpc_release(d);
@@ -44,7 +45,11 @@ XPC_EXPORT xpc_object_t xpc_copy_entitlements_for_self(void)
 XPC_EXPORT xpc_object_t xpc_copy_entitlement_for_self(const char *name) { return one_entitlement(entitlements(getpid(), NULL), name); }
 XPC_EXPORT xpc_object_t xpc_copy_entitlement_for_token(const char *name, audit_token_t *token)
 {
-	return one_entitlement(entitlements(token ? (pid_t)token->val[5] : getpid(), token), name);
+	pid_t pid = token ? (pid_t)token->val[5] : getpid();
+	// a token of all -1 (and 0x7fffffff) is no token (disassembly of Apple's)
+	if (token && token->val[0] == (unsigned)-1 && token->val[1] == (unsigned)-1 && token->val[2] == (unsigned)-1 && token->val[3] == (unsigned)-1 && token->val[4] == (unsigned)-1 &&
+	    token->val[6] == 0x7fffffff && token->val[7] == 0x7fffffff) token = NULL;
+	return one_entitlement(entitlements(pid, token), name);
 }
 XPC_EXPORT xpc_object_t xpc_connection_copy_entitlement_value(xpc_connection_t c, const char *name)
 {
