@@ -14,7 +14,8 @@ extern void xpc_extension_type_init(void *t, const char *name);
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc > 1) {	// the log lines: the process is found in the log by its name
+	if (argc > 1) {	// the log lines: the process is found in the log by its pid
+		printf("%d\n", getpid());
 		os_transaction_log_active("on a test");
 		void *a = os_transaction_create("first transaction");
 		xpc_transaction_begin();

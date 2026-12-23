@@ -244,6 +244,33 @@ clang -w -O0 -fblocks $D/format_test.c -o $T/format_test || rc=1
 $T/format_test > $T/format.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/format_test > $T/format.ours 2>/dev/null
 if diff $T/format.apple $T/format.ours > $T/diff; then echo "== format_test: same output as Apple's ($(wc -l < $T/format.apple | tr -d ' ') lines)"; else echo "== format_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/plist_cache_test.c -framework CoreFoundation -o $T/plist_cache_test || rc=1
+$T/plist_cache_test > $T/plist_cache.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/plist_cache_test > $T/plist_cache.ours 2>/dev/null
+if diff $T/plist_cache.apple $T/plist_cache.ours > $T/diff; then echo "== plist_cache_test: same output as Apple's ($(wc -l < $T/plist_cache.apple | tr -d ' ') lines)"; else echo "== plist_cache_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+clang -w -O0 -fblocks $D/listener_test.c -o $T/listener_test || rc=1
+$T/listener_test > $T/listener.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/listener_test > $T/listener.ours 2>/dev/null
+if diff $T/listener.apple $T/listener.ours > $T/diff; then echo "== listener_test: same output as Apple's ($(wc -l < $T/listener.apple | tr -d ' ') lines)"; else echo "== listener_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+# xpc_service_set_attach_handler: launchd asks for an entitlement of the caller (AMFI is off in the test VM)
+cat > $T/attach.ent <<'ENT'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.private.xpc.service-attach</key><true/><key>com.apple.private.xpc.service-configure</key><true/></dict></plist>
+ENT
+clang -w -O0 -fblocks $D/attach_test.c -o $T/attach_test || rc=1
+codesign -f -s - --entitlements $T/attach.ent $T/attach_test 2>/dev/null
+$T/attach_test > $T/attach.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/attach_test > $T/attach.ours 2>/dev/null
+if diff $T/attach.apple $T/attach.ours > $T/diff; then echo "== attach_test: same output as Apple's ($(wc -l < $T/attach.apple | tr -d ' ') lines)"; else echo "== attach_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+# the table of xpc_extension_type_init, and the lines of os_transaction_log_active in the log (Apple: os_log, ours: syslog, the text is the same)
+clang -w -O0 $D/txn_ext_test.c -o $T/txn_ext_test || rc=1
+$T/txn_ext_test > $T/txn_ext.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/txn_ext_test > $T/txn_ext.ours 2>/dev/null
+if diff $T/txn_ext.apple $T/txn_ext.ours > $T/diff; then echo "== txn_ext_test (table): same output as Apple's ($(wc -l < $T/txn_ext.apple | tr -d ' ') lines)"; else echo "== txn_ext_test (table): DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+txnlog() { sleep 2; /usr/bin/log show --last 60s --style compact --predicate "processID == $1" | grep -o "Remaining.*\|os_transaction: .*\|Extension objects.*"; }
+txnlog $($T/txn_ext_test log | head -1) > $T/txn_log.apple 2>/dev/null
+txnlog $(DYLD_LIBRARY_PATH=$T/lib $T/txn_ext_test log | head -1) > $T/txn_log.ours 2>/dev/null
+if diff $T/txn_log.apple $T/txn_log.ours > $T/diff; then echo "== txn_ext_test (log): same lines as Apple's ($(wc -l < $T/txn_log.apple | tr -d ' ') lines)"; else echo "== txn_ext_test (log): DIFFERENT"; cat $T/diff | head -20; rc=1; fi
 clang -w -O0 -fblocks $D/pipe2_test.c -o $T/pipe2_test || rc=1
 $T/pipe2_test > $T/pipe2.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/pipe2_test > $T/pipe2.ours 2>/dev/null

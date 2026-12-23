@@ -46,7 +46,6 @@ int main(void)
 		printf("attach handler: type %s, pid %s, host pid %d, configurable %d\n", xpc_type_get_name(xpc_get_type(inst)), pid_seen > 0 ? "set" : "unset", xpc_service_instance_get_host_pid(inst), xpc_service_instance_is_configurable(inst));
 		dispatch_semaphore_signal(sem);
 	});
-	printf("handler set\n");
 	usleep(300000);
 	snprintf(cmd, sizeof cmd, "env -u DYLD_LIBRARY_PATH launchctl kickstart gui/%d/%s >/dev/null 2>&1", getuid(), label);
 	system(cmd);
