@@ -28,8 +28,8 @@ extern xpc_object_t xpc_int64_create(int64_t v);
 /* ---- API misuse: Apple's library stops the caller with a message ---- */
 void xpc_api_misuse(const char *what)
 {
-	fprintf(stderr, "BUG IN CLIENT OF libxpc: %s\n", what);
-	abort();
+	fprintf(stderr, "BUG IN CLIENT OF libxpc: XPC API Misuse: %s\n", what);
+	__builtin_trap();	// Apple's __xpc_api_misuse ends in ud2 (SIGILL), the message is in the crash info
 }
 #define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
 #define REQUIRE(o, n) do { if (!IS(o, n)) xpc_api_misuse("Given object not of required type."); } while (0)
@@ -123,6 +123,7 @@ XPC_EXPORT void xpc_dictionary_send_reply(xpc_object_t reply)
 XPC_EXPORT double xpc_date_get_value_absolute(xpc_object_t o)
 {
 	if (!IS(o, date)) return 0.0;
+	if (((struct xpc_num_s *)o)->absolute) return ((struct xpc_num_s *)o)->v.d;
 	return (double)((struct xpc_num_s *)o)->v.i / 1000000000.0 - 978307200.0;	// seconds since 2001-01-01
 }
 XPC_EXPORT xpc_object_t xpc_string_create_no_copy(const char *s)

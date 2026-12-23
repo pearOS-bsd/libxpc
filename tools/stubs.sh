@@ -4,7 +4,7 @@
 R=$(cd "$(dirname "$0")/.." && pwd); B=$1
 { $NM -gU $B/*.o | awk 'NF == 3 { print $3 }'
   echo __xpc_type_base
-  for n in null bool int64 uint64 double pointer date data string uuid fd shmem mach_send array dictionary error connection endpoint serializer pipe mach_recv bundle service service_instance activity file_transfer rich_error session; do echo __xpc_type_$n; done
+  for n in null bool int64 uint64 double pointer date data string uuid fd shmem mach_send array dictionary error connection endpoint serializer pipe mach_recv bundle service service_instance activity file_transfer rich_error session mach_send_once string_cache; do echo __xpc_type_$n; done
   echo _OBJC_METACLASS_\$_OS_xpc_object; } | sort -u > $B/defined
 sort -u $R/tools/libxpc.exports | comm -23 - $B/defined > $B/missing
 sort -u $R/tools/libxpc.data | comm -12 $B/missing - > $B/missing.data

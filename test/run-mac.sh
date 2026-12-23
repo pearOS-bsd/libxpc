@@ -202,6 +202,11 @@ clang -w -O1 $D/activity_names_test.c -o $T/actn || rc=1
 $T/actn > $T/actn.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/actn > $T/actn.ours 2>&1
 if diff $T/actn.apple $T/actn.ours > $T/diff; then echo "== xpc_activity names: same output as Apple's"; else echo "== xpc_activity names: DIFFERENT"; cat $T/diff; rc=1; fi
+# values: setters, absolute dates, appliers, binprefs, spawn attribute blob, mach right objects, calls that macOS refuses
+clang -w -O0 -fblocks $D/values2_test.c -o $T/values2 || rc=1
+$T/values2 > $T/values2.apple 2>/dev/null
+DYLD_LIBRARY_PATH=$T/lib $T/values2 > $T/values2.ours 2>/dev/null
+if diff $T/values2.apple $T/values2.ours > $T/diff; then echo "== values2_test: same output as Apple's ($(wc -l < $T/values2.apple | tr -d ' ') lines)"; else echo "== values2_test: DIFFERENT"; cat $T/diff; rc=1; fi
 # xpc_activity_run/list/debug (control channel), xpc_activity_set_network_threshold
 clang -w -O1 -fblocks $D/activity_control_test.c -o $T/actc || rc=1
 $T/actc > $T/actc.apple 2>&1

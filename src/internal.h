@@ -46,7 +46,7 @@ typedef struct xpc_obj *xpc_pipe_t;
 	X(data, 0x8000) X(string, 0x9000) X(uuid, 0xa000) X(fd, 0xb000) X(shmem, 0xc000) X(mach_send, 0xd000) X(array, 0xe000) \
 	X(dictionary, 0xf000) X(error, 0x10000) X(connection, 0x11000) X(endpoint, 0x12000) X(serializer, 0x13000) X(pipe, 0x14000) \
 	X(mach_recv, 0x15000) X(bundle, 0x16000) X(service, 0x17000) X(service_instance, 0x18000) X(activity, 0x19000) X(file_transfer, 0x1a000) \
-	X(transaction, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
+	X(mach_send_once, 0) X(string_cache, 0) X(transaction, 0) X(rich_error, 0) X(session, 0) X(listener, 0) X(peer_requirement, 0)
 
 struct objc_class;
 #define DECLCLS(n, id) extern struct objc_class OBJC_CLASS_$_OS_xpc_##n;
@@ -61,8 +61,8 @@ XPC_CLASSES(DECLCLS)
 struct xpc_obj { XPC_HEADER; };
 struct xpc_rich_error_s { XPC_HEADER; bool can_retry; size_t len; char *s; };	// libxpc: _xpc_rich_error_create_no_copy
 struct xpc_bool_s { XPC_HEADER; bool v; };
-struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; };	// int64, uint64, double, date, pointer
-struct xpc_data_s { XPC_HEADER; void *p; size_t len; };
+struct xpc_num_s { XPC_HEADER; union { int64_t i; uint64_t u; double d; } v; bool absolute; };	// absolute: a date that is seconds since 2001 (a double)	// int64, uint64, double, date, pointer
+struct xpc_data_s { XPC_HEADER; void *p; size_t len; size_t set_len; bool is_set; };
 struct xpc_string_s { XPC_HEADER; char *s; size_t len; bool borrowed; };	// borrowed: xpc_string_create_no_copy
 struct xpc_uuid_s { XPC_HEADER; unsigned char u[16]; };
 struct xpc_port_s { XPC_HEADER; mach_port_t port; };					// fd (a fileport), mach_send, mach_recv, endpoint
@@ -95,6 +95,7 @@ xpc_object_t xpc_int64_create(int64_t v);
 xpc_object_t xpc_uint64_create(uint64_t v);
 xpc_object_t xpc_double_create(double v);
 xpc_object_t xpc_date_create(int64_t v);
+int64_t xpc_date_get_value(xpc_object_t o);
 xpc_object_t xpc_data_create(const void *p, size_t n);
 xpc_object_t xpc_string_create(const char *s);
 xpc_object_t xpc_uuid_create(const unsigned char u[16]);

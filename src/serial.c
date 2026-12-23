@@ -55,7 +55,7 @@ static void put_value(struct out *o, xpc_object_t v)
 		put32(o, ((struct xpc_bool_s *)v)->v);
 	} else if (t == XT(int64) || t == XT(uint64) || t == XT(double) || t == XT(date)) {
 		put32(o, t == XT(int64) ? 0x3000 : t == XT(uint64) ? 0x4000 : t == XT(double) ? 0x5000 : 0x7000);
-		put64(o, ((struct xpc_num_s *)v)->v.u);
+		put64(o, t == XT(date) ? (uint64_t)xpc_date_get_value(v) : ((struct xpc_num_s *)v)->v.u);
 	} else if (t == XT(data)) {
 		struct xpc_data_s *d = (void *)v;
 		if (d->len > UINT32_MAX) { o->failed = true; return; }
