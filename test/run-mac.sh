@@ -11,6 +11,9 @@ clang -w -O1 $D/xpc_test.c -framework CoreFoundation -o $T/xpc_test || exit 1
 export XPC_WHICH=1
 rc=0
 loaded() { grep -q "xpc_dictionary_create is in $T/lib/libxpc.dylib" $1 || { echo "FAIL: ours was not the library in use ($1)"; rc=1; }; }
+# a GitHub runner enforces AMFI: a program signed ad hoc with a com.apple.private.* entitlement is killed at launch (exit 137), with Apple's library
+# as with ours.  Only there, and only when the run with Apple's library was killed, the test is skipped; anywhere else 137 is a failure.
+refused() { [ -n "$GITHUB_ACTIONS" ] && [ $1 = 137 ]; }
 report() {	# name expected got status
 	if diff $2 $3 > $T/diff && [ $4 = 0 ]; then echo "== $1: same output as Apple's ($(grep -c '^ok' $3) ok, $(grep -c '^FAIL' $3) FAIL)"
 	else echo "== $1: DIFFERENT (exit $4)"; cat $T/diff; rc=1; fi
@@ -121,10 +124,13 @@ grep "not implemented" $T/peer.ours.err | sort | uniq -c
 # xpc_copy_entitlements_data_for_token: unsigned and signed ad hoc with an entitlement
 clang -w -O0 $D/entitlement_data_test.c -o $T/entdata || exit 1
 printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>org.pearos.test</key><true/></dict></plist>' > $T/ent.plist
+# (the signed one is a new file: signing in place a program that already ran gets it killed, the kernel keeps the old signature of the file)
+cp $T/entdata $T/entdata.signed; codesign -f -s - --entitlements $T/ent.plist $T/entdata.signed || exit 1
 for v in plain signed; do
-	[ $v = signed ] && codesign -f -s - --entitlements $T/ent.plist $T/entdata
-	$T/entdata > $T/entd.$v.apple 2> /dev/null; a=$?
-	DYLD_LIBRARY_PATH=$T/lib $T/entdata > $T/entd.$v.ours 2> /dev/null; o=$?
+	p=$T/entdata; [ $v = signed ] && p=$T/entdata.signed
+	$p > $T/entd.$v.apple 2> /dev/null; a=$?
+	if refused $a; then echo "== entitlement_data_test ($v): SKIPPED, the runner kills the program with Apple's libxpc too (exit 137)"; continue; fi
+	DYLD_LIBRARY_PATH=$T/lib $p > $T/entd.$v.ours 2> /dev/null; o=$?
 	report "entitlement_data_test ($v)" $T/entd.$v.apple $T/entd.$v.ours $o
 done
 
@@ -265,9 +271,13 @@ cat > $T/attach.ent <<'ENT'
 ENT
 clang -w -O0 -fblocks $D/attach_test.c -o $T/attach_test || rc=1
 codesign -f -s - --entitlements $T/attach.ent $T/attach_test 2>/dev/null
-$T/attach_test > $T/attach.apple 2>/dev/null
-DYLD_LIBRARY_PATH=$T/lib $T/attach_test > $T/attach.ours 2>/dev/null
-if diff $T/attach.apple $T/attach.ours > $T/diff; then echo "== attach_test: same output as Apple's ($(wc -l < $T/attach.apple | tr -d ' ') lines)"; else echo "== attach_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+$T/attach_test > $T/attach.apple 2>/dev/null; a=$?
+if refused $a; then
+	echo "== attach_test: SKIPPED, the runner kills the program with Apple's libxpc too (exit 137, com.apple.private.xpc.service-attach)"
+else
+	DYLD_LIBRARY_PATH=$T/lib $T/attach_test > $T/attach.ours 2>/dev/null; o=$?
+	report attach_test $T/attach.apple $T/attach.ours $o
+fi
 # the table of xpc_extension_type_init, and the lines of os_transaction_log_active in the log (Apple: os_log, ours: syslog, the text is the same)
 clang -w -O0 $D/txn_ext_test.c -o $T/txn_ext_test || rc=1
 $T/txn_ext_test > $T/txn_ext.apple 2>/dev/null
@@ -322,8 +332,9 @@ $T/svn $T/svc/App.app > $T/svn.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/svn $T/svc/App.app > $T/svn.ours 2>&1
 if diff $T/svn.apple $T/svn.ours > $T/diff; then echo "== bundles, bootstrap, service names: same output as Apple's"; else echo "== bundles, bootstrap, service names: DIFFERENT"; cat $T/diff; rc=1; fi
 # event publisher: a publisher job (EventMonitor) fires events to a subscriber job (LaunchEvents), the four pairs of Apple's library and ours print the same lines
-cp -R $D/publisher $T/pub && ( cd $T/pub && OURS=$T/lib sh run.sh > $T/pub.out 2>&1 )
-for k in "subscriber apple, publisher ours" "subscriber ours, publisher apple" "subscriber ours, publisher ours"; do
+cp -R $D/publisher $T/pub && ( cd $T/pub && OURS=$T/lib sh run.sh > $T/pub.out 2>&1 ); p=$?
+[ $p = 77 ] && grep SKIPPED $T/pub.out
+[ $p = 77 ] || for k in "subscriber apple, publisher ours" "subscriber ours, publisher apple" "subscriber ours, publisher ours"; do
 	awk '$0 == "== subscriber apple, publisher apple" {p=1; next} /^==/ {p=0} p' $T/pub.out > $T/pub.base
 	awk -v k="== $k" '$0 == k {p=1; next} /^==/ {p=0} p' $T/pub.out > $T/pub.one
 	if diff $T/pub.base $T/pub.one > $T/diff && [ -s $T/pub.base ]; then echo "== event publisher, $k: same output as Apple's pair"; else echo "== event publisher, $k: DIFFERENT"; cat $T/diff; rc=1; fi

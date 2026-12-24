@@ -3,6 +3,7 @@
 // output must be identical (test/run-mac.sh).
 #include <xpc/xpc.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +13,8 @@
 #include <uuid/uuid.h>
 
 extern xpc_object_t xpc_endpoint_create_bs_named(const char *, int, unsigned char *);
-extern xpc_object_t xpc_endpoint_create_bs_named_user(const char *, unsigned, unsigned char *);
+// xpc_endpoint_create_bs_named_user is not in the libxpc of macOS 15 (the link fails there): looked up at run time, asked on macOS 26 and later only
+typedef xpc_object_t (*named_user_t)(const char *, unsigned, unsigned char *);
 extern xpc_object_t xpc_endpoint_create_bs_service(const char *, const unsigned char *, unsigned char *);
 extern bool xpc_endpoint_get_bs_job_handle(xpc_object_t, unsigned char *);
 extern void xpc_connection_set_bs_type(xpc_connection_t, int);
@@ -49,8 +51,12 @@ int main(void)
 	k = 99; e = xpc_endpoint_create_bs_named(none, 0, &k); ep("named unknown", e, k);
 	k = 99; e = xpc_endpoint_create_bs_named("com.apple.cfprefsd.daemon", 1, &k); ep("named privileged", e, k);
 	k = 99; e = xpc_endpoint_create_bs_named(none, 1, &k); ep("named privileged unknown", e, k);
-	k = 99; e = xpc_endpoint_create_bs_named_user(svc, getuid(), &k); ep("named_user", e, k);
-	k = 99; e = xpc_endpoint_create_bs_named_user(none, getuid(), &k); ep("named_user unknown", e, k);
+	if (__builtin_available(macOS 26.0, *)) {
+		named_user_t named_user = (named_user_t)dlsym(RTLD_DEFAULT, "xpc_endpoint_create_bs_named_user");
+		if (!named_user) { printf("FAIL: no xpc_endpoint_create_bs_named_user\n"); return 1; }
+		k = 99; e = named_user(svc, getuid(), &k); ep("named_user", e, k);
+		k = 99; e = named_user(none, getuid(), &k); ep("named_user unknown", e, k);
+	}
 	uuid_t u; uuid_generate(u);
 	k = 99; e = xpc_endpoint_create_bs_service(none, u, &k); ep("service unknown", e, k);
 	k = 99; e = xpc_endpoint_create_bs_service(none, NULL, &k); ep("service unknown, no instance", e, k);

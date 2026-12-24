@@ -24,6 +24,7 @@ static FILE *out;
 static void say(const char *fmt, const char *a, const char *b) { fprintf(out, fmt, a, b); fputc('\n', out); fflush(out); }
 int main(int argc, char **argv)
 {
+	if (argc < 3) return 0;		// "pubsub probe": can this signed program run at all (run.sh)
 	out = fopen(argv[2], "a");
 	if (!strcmp(argv[1], "sub")) {
 		xpc_set_event_stream_handler(STREAM, dispatch_get_main_queue(), ^(xb e) {

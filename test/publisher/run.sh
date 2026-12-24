@@ -2,6 +2,11 @@
 # sh run.sh: on macOS, the publisher and the subscriber for each pair of Apple's library and ours (DYLD_LIBRARY_PATH=$OURS); the lines of both must be the same
 cd $(dirname $0); OURS=${OURS:-$HOME/xpc-d/out}; D=$PWD/work; mkdir -p $D
 clang -w -O1 -fblocks pubsub.c -o $D/pubsub && codesign -f -s - --entitlements ents.plist $D/pubsub || exit 1
+# its entitlement (com.apple.private.xpc.launchd.event-monitor) is one that AMFI refuses to an ad hoc signature: a GitHub runner kills the program
+# at launch, with Apple's library.  Skipped there only (exit 77).
+$D/pubsub probe 2>/dev/null; rc=$?
+if [ -n "$GITHUB_ACTIONS" ] && [ $rc = 137 ]; then echo "== event publisher: SKIPPED, the runner kills the publisher with Apple's libxpc too (exit 137, com.apple.private.xpc.launchd.event-monitor)"; exit 77; fi
+[ $rc = 0 ] || { echo "the publisher program does not run (exit $rc)"; exit 1; }
 dom=gui/$(id -u); L=org.pearos.dpubsub
 for subl in apple ours; do
   for publ in apple ours; do
