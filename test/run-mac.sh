@@ -71,6 +71,12 @@ $T/globals_test > $T/globals.apple 2> $T/globals.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/globals_test > $T/globals.ours 2> $T/globals.ours.err; o=$?
 report "globals_test" $T/globals.apple $T/globals.ours $o
 
+# equality and hash of the objects that hold a port (test/equal_test.c): BoardServices finds its connections by the endpoint
+clang -w -O0 $D/equal_test.c -o $T/equal_test || rc=1
+$T/equal_test > $T/equal.apple 2> $T/equal.apple.err; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/equal_test > $T/equal.ours 2> $T/equal.ours.err; o=$?
+report "equal_test" $T/equal.apple $T/equal.ours $o
+
 # xpc_connection_activate looks a named service up at once (a missing service: the connection is invalid before any send)
 clang -w -O0 $D/activate_lookup_test.c -o $T/activate_lookup_test || rc=1
 $T/activate_lookup_test > $T/actl.apple 2> /dev/null; a=$?

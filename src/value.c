@@ -497,7 +497,10 @@ XPC_EXPORT bool xpc_equal(xpc_object_t a, xpc_object_t b)
 	}
 	if (IS(a, string)) return !strcmp(((struct xpc_string_s *)a)->s, ((struct xpc_string_s *)b)->s);
 	if (IS(a, uuid)) return !memcmp(((struct xpc_uuid_s *)a)->u, ((struct xpc_uuid_s *)b)->u, 16);
-	if (IS(a, mach_send)) return ((struct xpc_port_s *)a)->port == ((struct xpc_port_s *)b)->port;
+	// one port is one name in a task: two endpoints of the same name are equal (Apple's __xpc_endpoint_equal, _mach_send_, _mach_recv_).  BoardServices keys its
+	// connections by the endpoint: without this every NSStatusItem of a process made a connection of its own and FrontBoard refused all but the first
+	if (IS(a, mach_send) || IS(a, endpoint) || IS(a, mach_recv)) return ((struct xpc_port_s *)a)->port == ((struct xpc_port_s *)b)->port;
+	if (IS(a, pointer)) return ((struct xpc_num_s *)a)->v.u == ((struct xpc_num_s *)b)->v.u;
 	if (IS(a, array)) {
 		struct xpc_array_s *x = (void *)a, *y = (void *)b;
 		if (x->n != y->n) return false;
@@ -539,7 +542,11 @@ XPC_EXPORT size_t xpc_hash(xpc_object_t o)
 		for (size_t i = 0; i < dict(o)->n; i++) h ^= hash_bytes(dict(o)->e[i].key, strlen(dict(o)->e[i].key)) * 31 + xpc_hash(dict(o)->e[i].val);
 		return h;
 	}
-	if (IS(o, mach_send)) return ((struct xpc_port_s *)o)->port;
+	// Apple's: the port name (mach_send, mach_recv, fd, shmem); for an endpoint mixed with the address of the hash function; a pointer: its 8 bytes
+	if (IS(o, mach_send) || IS(o, mach_recv) || IS(o, fd)) return ((struct xpc_port_s *)o)->port;
+	if (IS(o, shmem)) return ((struct xpc_shmem_s *)o)->port;
+	if (IS(o, endpoint)) return (size_t)&xpc_hash ^ ((struct xpc_port_s *)o)->port;
+	if (IS(o, pointer)) return hash_bytes(&((struct xpc_num_s *)o)->v, 8);
 	return (size_t)o;
 }
 
