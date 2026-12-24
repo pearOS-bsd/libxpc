@@ -118,6 +118,8 @@ void xpc_dictionary_set_uint64(xpc_object_t d, const char *key, uint64_t v);
 uint64_t pear_dictionary_get_uint64(xpc_object_t d, const char *key);
 int64_t pear_dictionary_get_int64(xpc_object_t d, const char *key);
 void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+void xpc_service_dispose(xpc_object_t o);
+void xpc_service_instance_dispose(xpc_object_t o);
 bool pear_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
 bool pear_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t));
 void xpc_dictionary_set_int64(xpc_object_t d, const char *key, int64_t v);

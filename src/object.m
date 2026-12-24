@@ -47,6 +47,18 @@ static id description_string(void *o)
 #define XPC_CLASS(n, id) @interface OS_xpc_##n : OS_xpc_object @end @implementation OS_xpc_##n @end
 XPC_CLASSES(XPC_CLASS)
 
+// libdispatch sends -_xref_dispose when the last external reference goes (internal ones may remain)
+extern void _xpc_service_last_xref_cancel(xpc_object_t s);
+@interface OS_xpc_service (PearXref) @end
+@implementation OS_xpc_service (PearXref)
+- (void)_xref_dispose
+{
+	_xpc_service_last_xref_cancel((xpc_object_t)self);
+	struct objc_super up = { self, class_getSuperclass(objc_getClass("OS_xpc_service")) };
+	((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&up, _cmd);
+}
+@end
+
 // libxpc: objc_opt_isKindOfClass(object, [OS_xpc_object class]); NSXPC asks it before it takes a value for an xpc object
 XPC_EXPORT bool xpc_is_kind_of_xpc_object4NSXPC(id o)
 {

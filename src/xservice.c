@@ -18,6 +18,8 @@ extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
 extern xpc_object_t xpc_fd_create(int fd);
 extern bool pear_dictionary_get_bool(xpc_object_t d, const char *key);
 
+extern void *_os_object_retain_internal(void *);
+extern void _os_object_release_internal(void *);
 struct xpc_service_s {
 	XPC_HEADER;
 	dispatch_queue_t q;
@@ -133,12 +135,23 @@ XPC_EXPORT int xpc_service_attach_with_flags(xpc_object_t s, uint64_t flags)
 	return e;
 }
 XPC_EXPORT int xpc_service_attach(xpc_object_t s, uint32_t flags, int kill) { return xpc_service_attach_with_flags(s, kill ? flags + 2 : flags); }
-// libxpc: the last external reference of a service ends the attachment at launchd (routine 0x2c2)
+// libxpc: __xpc_service_dispose (the source and its queue, the handler) and __xpc_service_instance_dispose (what was not run, then the finalizer
+// is given the context)
+void xpc_service_dispose(xpc_object_t x)
+{
+	struct xpc_service_s *s = S(x);
+	if (s->asource) dispatch_release(s->asource);
+	dispatch_release(s->q);
+	if (s->ahandler) Block_release(s->ahandler);
+	pthread_mutex_destroy(&s->lock);
+}
+// libxpc: the last external reference of a service ends the attachment at launchd (routine 0x2c2) and cancels the source (-[OS_xpc_service _xref_dispose])
 XPC_EXPORT void _xpc_service_last_xref_cancel(xpc_object_t s)
 {
 	xpc_object_t d = service_request(S(s)), reply = NULL;
 	if (!_xpc_service_routine(0x2c2, d, &reply)) xpc_release(reply);
 	xpc_release(d);
+	if (S(s)->asource) dispatch_source_cancel(S(s)->asource);
 }
 
 /* ---- tokens of event streams ---- */
@@ -188,6 +201,18 @@ struct xpc_instance_s {
 	void (*finalizer)(void *);
 };
 #define I(x) ((struct xpc_instance_s *)(x))
+void xpc_service_instance_dispose(xpc_object_t x)
+{
+	struct xpc_instance_s *i = I(x);
+	if (i->q) dispatch_release(i->q);
+	free(i->path);
+	free(i->cwd);
+	if (i->env) xpc_release(i->env);
+	if (i->endpoint) xpc_release(i->endpoint);
+	if (i->fds) xpc_release(i->fds);
+	if (i->request) xpc_release(i->request);
+	if (i->finalizer) i->finalizer(i->context);
+}
 static void configure_check(struct xpc_instance_s *i)
 {
 	if (!i->configurable) xpc_api_misuse("Attempt to configure non-configurable service instance.");
@@ -285,7 +310,7 @@ XPC_EXPORT void xpc_service_instance_run(xpc_object_t x)
 static void attach_cancel(struct xpc_service_s *s)
 {
 	if (mach_port_destruct(mach_task_self(), s->aport, -1, (mach_port_context_t)s)) syslog(LOG_ERR, "attach port destruct failed");
-	xpc_release((xpc_object_t)s);
+	_os_object_release_internal(s);
 }
 static xpc_object_t service_instance_new(struct xpc_service_s *s, int pid, int host_pid, bool configurable, xpc_object_t request)
 {
@@ -349,7 +374,7 @@ XPC_EXPORT void xpc_service_set_attach_handler(xpc_object_t x, void (^handler)(x
 		s->aport = port;
 		dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, s->q);
 		s->asource = src;
-		xpc_retain((xpc_object_t)s);
+		_os_object_retain_internal(s);
 		dispatch_set_context(src, s);
 		dispatch_source_set_event_handler_f(src, (dispatch_function_t)attach_event);
 		dispatch_source_set_cancel_handler_f(src, (dispatch_function_t)attach_cancel);

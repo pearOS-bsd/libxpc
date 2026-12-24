@@ -584,6 +584,10 @@ void xpc_dispose_contents(xpc_object_t o)
 		// a reply that was never made: destroying the send-once right tells the sender
 		if (MACH_PORT_VALID(d->reply_port)) mach_port_deallocate(mach_task_self(), d->reply_port);
 		if (d->conn) xpc_release(d->conn);
+	} else if (IS(o, service)) {
+		xpc_service_dispose(o);
+	} else if (IS(o, service_instance)) {
+		xpc_service_instance_dispose(o);
 	} else if (IS(o, activity)) {
 		xpc_activity_dispose(o);
 	} else if (IS(o, bundle)) {
