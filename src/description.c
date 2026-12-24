@@ -77,7 +77,7 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 		struct tm tm;
 		char str[64] = "";
 		localtime_r(&s, &tm);
-		strftime(str, sizeof str, "%a %b %e %H:%M:%S %Y %Z", &tm);
+		strftime(str, sizeof str, "%a %b %d %H:%M:%S %Y %Z", &tm);
 		add(b, " %s (approx)", str);
 	} else if (t == XT(string)) {
 		struct xpc_string_s *s = (void *)o;
@@ -159,7 +159,7 @@ static void plain(struct buf *b, xpc_object_t o, int depth, bool clean)
 		struct tm tm;
 		char str[64] = "";
 		localtime_r(&s, &tm);
-		strftime(str, sizeof str, "%a %b %e %H:%M:%S %Y %Z", &tm);
+		strftime(str, sizeof str, "%a %b %d %H:%M:%S %Y %Z", &tm);
 		add(b, "%s", str);
 	} else if (t == XT(uuid)) {
 		const unsigned char *u = ((struct xpc_uuid_s *)o)->u;
