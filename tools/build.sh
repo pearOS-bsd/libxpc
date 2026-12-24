@@ -16,7 +16,7 @@ if [ -z "$W" ]; then
 else
 	CC=${CC:-/usr/local/llvm21/bin/clang}; NM=${NM:-/usr/local/llvm21/bin/llvm-nm}; LD=${LD64:-/usr/local/llvm21/bin/ld64.lld}
 	C=$W/libcxx-cfg; RES=$($CC --print-resource-dir)/include
-	TGT="--target=x86_64-apple-macosx14.0 -ffreestanding -nostdinc -isystem $C/avail -isystem $C -isystem $RES -isystem $W/dyld-sdk/usr/include -include $C/dyld_prelude.h -DDYLD_EXCLAVEKIT_UNAVAILABLE= -DDYLD_DRIVERKIT_UNAVAILABLE= -D__DARWIN_UNIX03=1 -D__DARWIN_64_BIT_INO_T=1 -D__DARWIN_VERS_1050=1 -D__DARWIN_ONLY_UNIX_CONFORMANCE=1 -D__DARWIN_ONLY_64_BIT_INO_T=1 -D__DARWIN_ONLY_VERS_1050=1"
+	TGT="--target=x86_64-apple-macosx14.0 -ffreestanding -nostdinc -isystem $C/avail -isystem $C -isystem $RES -isystem $W/dyld-sdk/usr/include -include $C/dyld_prelude.h -DDYLD_EXCLAVEKIT_UNAVAILABLE= -DDYLD_DRIVERKIT_UNAVAILABLE= -D__DARWIN_UNIX03=1 -D__DARWIN_64_BIT_INO_T=1 -D__DARWIN_VERS_1050=1 -D__DARWIN_ONLY_UNIX_CONFORMANCE=1 -D__DARWIN_ONLY_64_BIT_INO_T=0 -D__DARWIN_ONLY_VERS_1050=0"
 fi
 for f in $R/src/*.c; do $CC $TGT $CFL -std=gnu11 -c $f -o $B/$(basename $f .c).o; done
 $CC $TGT $CFL -fobjc-runtime=macosx-14.0 -fno-objc-arc -c $R/src/object.m -o $B/object_m.o
@@ -40,5 +40,7 @@ else
 	$LD -arch x86_64 -platform_version macos 14.0 14.0 -dylib -install_name ${INSTALL_NAME:-/usr/lib/system/libxpc.dylib} $VER -undefined dynamic_lookup \
 		-exported_symbols_list $R/tools/libxpc.exports $PEAR_LDEXTRA $ALIAS -o $LIB $B/*.o
 fi
+# x86_64: stat, readdir ... must bind the 64-bit inode variants; the plain names are the old layout
+if $NM -u $LIB | grep -qxE ' *(U )?_(stat|fstat|lstat|opendir|readdir)'; then echo "build: old 32-bit inode symbols bound (stat/readdir without \$INODE64)"; exit 1; fi
 cp $B/missing $OUT/stubs.txt
 echo "built: $LIB, $($NM -gU $LIB | wc -l | tr -d ' ') exports"
