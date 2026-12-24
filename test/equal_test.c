@@ -6,6 +6,8 @@
 #include <mach/mach.h>
 #include <dispatch/dispatch.h>
 #include <xpc/xpc.h>
+#include <xpc/session.h>
+extern const struct _xpc_type_s _xpc_type_rich_error;
 
 extern int xpc_endpoint_compare(xpc_object_t a, xpc_object_t b);
 extern xpc_object_t xpc_mach_send_create(mach_port_t p);
@@ -38,5 +40,9 @@ int main(void)
 	show("pointer, others", xpc_pointer_create(&x), xpc_pointer_create(&y));
 	show("fd of one file", xpc_fd_create(0), xpc_fd_create(0));
 	show("connections", (xpc_object_t)l, (xpc_object_t)m);
+	// the type of a rich error is the type itself (XPCSession of Swift compares the two)
+	xpc_rich_error_t err = NULL;
+	xpc_session_t s = xpc_session_create_mach_service("org.pearos.nonexistent.equal", NULL, XPC_SESSION_CREATE_NONE, &err);
+	printf("session of a missing service: %s, error %d, rich error type %d\n", s ? "made" : "none", err != NULL, err && xpc_get_type(err) == (xpc_type_t)&_xpc_type_rich_error);
 	return 0;
 }

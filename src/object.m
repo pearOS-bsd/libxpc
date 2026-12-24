@@ -24,6 +24,10 @@ void *xpc_alloc(xpc_type_t cls, size_t size)
 {
 	struct xpc_obj *o = _os_object_alloc_realized(cls, size);
 	if (!o) abort();
+	// the class pointer itself, never a packed one: libobjc may give an instance a non-pointer isa (the retain count and flags in the same word), and
+	// xpc_get_type answers this word.  Seen in the swift overlay: XPCSession's cancellation handler compares it with XPC_TYPE_RICH_ERROR and traps
+	// (SIGILL in Calculator, System Settings, Notes at launch)
+	*(Class *)o = (Class)cls;
 	return o;
 }
 
