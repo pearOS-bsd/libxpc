@@ -65,6 +65,12 @@ $T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_test > $T/bs.ours 2> $T/bs.ours.err; o=$?
 report "bs_test" $T/bs.apple $T/bs.ours $o
 
+# the pipe to launchd in libplatform's os_alloc_once table (test/globals_test.c)
+clang -w -O0 $D/globals_test.c -o $T/globals_test || rc=1
+$T/globals_test > $T/globals.apple 2> $T/globals.apple.err; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/globals_test > $T/globals.ours 2> $T/globals.ours.err; o=$?
+report "globals_test" $T/globals.apple $T/globals.ours $o
+
 # xpc_connection_activate looks a named service up at once (a missing service: the connection is invalid before any send)
 clang -w -O0 $D/activate_lookup_test.c -o $T/activate_lookup_test || rc=1
 $T/activate_lookup_test > $T/actl.apple 2> /dev/null; a=$?

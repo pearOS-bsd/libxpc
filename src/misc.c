@@ -9,15 +9,36 @@
 
 extern mach_port_t bootstrap_port;
 
+// The global data of libxpc is slot 1 of libplatform's os_alloc_once table (OS_ALLOC_ONCE_KEY_LIBXPC), 0xd8 bytes, with the pipe to launchd at offset 0x18
+// (Apple's __libxpc_initializer and __xpc_interface_routine).  Other libraries of the cache read that pipe from the table and call _xpc_pipe_interface_routine
+// with it, so it has to be there: without it they pass NULL (openAndSavePanelService died in the routine, request 0x32b).
+struct os_alloc_once_s { long once; void *ptr; };
+extern struct os_alloc_once_s _os_alloc_once_table[];
+extern void *_os_alloc_once(struct os_alloc_once_s *slot, size_t size, void (*init)(void *));
+struct xpc_global_data { uint64_t unused0[3]; xpc_pipe_t bootstrap_pipe; uint8_t unused1[0xd8 - 0x20]; };
+
+extern xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint64_t flags);
+
+static void set_bootstrap_pipe(void)
+{
+	struct xpc_global_data *g = _os_alloc_once(&_os_alloc_once_table[1], sizeof *g, NULL);
+	g->bootstrap_pipe = xpc_pipe_create_from_port(bootstrap_port, 0);
+}
+
 extern void xpc_service_init(void);
 XPC_EXPORT void _libxpc_initializer(void)
 {
 	if (!MACH_PORT_VALID(bootstrap_port)) task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bootstrap_port);
+	set_bootstrap_pipe();
 	xpc_service_init();
 }
 XPC_EXPORT void xpc_atfork_prepare(void) {}
 XPC_EXPORT void xpc_atfork_parent(void) {}
-XPC_EXPORT void xpc_atfork_child(void) { task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bootstrap_port); }
+XPC_EXPORT void xpc_atfork_child(void)
+{
+	task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bootstrap_port);
+	set_bootstrap_pipe();	// the send right of the parent's pipe is not the child's
+}
 
 // A name of Apple's libxpc that this library does not implement answers 0 (tools/stubs.sh).  PEAR_XPC_TRACE=1 says so on stderr at every call;
 // PEAR_XPC_STUBLOG=file appends one line "first<TAB>pid<TAB>program<TAB>name" at the first call of each stub in a process, and at the exit of the process one line
