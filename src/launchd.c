@@ -12,7 +12,7 @@ extern mach_port_t bootstrap_port;
 extern int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply);	// bootstrap.c
 extern xpc_object_t xpc_dictionary_create_empty(void);
 extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *);
-extern bool xpc_dictionary_get_bool(xpc_object_t, const char *);
+extern bool pear_dictionary_get_bool(xpc_object_t, const char *);
 extern void xpc_dictionary_set_bool(xpc_object_t, const char *, bool);
 extern void xpc_dictionary_set_value(xpc_object_t, const char *, xpc_object_t);
 extern void xpc_dictionary_set_int64(xpc_object_t, const char *, int64_t);
@@ -53,7 +53,7 @@ XPC_EXPORT xpc_object_t launch_msg(xpc_object_t request)
 	xpc_dictionary_set_uint64(d, "type", 7);
 	xpc_dictionary_set_uint64(d, "handle", 0);
 	xpc_dictionary_set_value(d, "request", request);
-	if (request->isa == XT(dictionary) && xpc_dictionary_get_bool(request, "_TargetLocalDomain")) xpc_dictionary_set_uint64(d, "type", 6);
+	if (request->isa == XT(dictionary) && pear_dictionary_get_bool(request, "_TargetLocalDomain")) xpc_dictionary_set_uint64(d, "type", 6);
 	launch_routine(100, d, &out);
 	if (out->isa == XT(dictionary)) ((uint32_t *)out)[7] |= 4;	// libxpc: __xpc_dictionary_set_15663819_hack (a flag of the dictionary: no meaning here)
 	xpc_release(d);
@@ -230,7 +230,7 @@ XPC_EXPORT int _spawn_via_launchd(const char *label, void *attr, int version)
 	int err = _xpc_domain_routine(0x331, d, &reply);
 	xpc_release(d);
 	if (err) { errno = err; return -1; }
-	int pid = (int)xpc_dictionary_get_int64(reply, "pid");
+	int pid = (int)pear_dictionary_get_int64(reply, "pid");
 	xpc_release(reply);
 	return pid;
 }
@@ -265,8 +265,8 @@ static int get_service_enabled(const char *name, bool *loaded, bool *enabled, in
 	xpc_dictionary_set_string(d, "name", name);
 	int err = _xpc_domain_routine(0x32b, d, &reply);
 	if (!err) {
-		if (loaded) *loaded = xpc_dictionary_get_bool(reply, "loaded");
-		if (enabled) *enabled = xpc_dictionary_get_bool(reply, "enabled");
+		if (loaded) *loaded = pear_dictionary_get_bool(reply, "loaded");
+		if (enabled) *enabled = pear_dictionary_get_bool(reply, "enabled");
 		xpc_release(reply);
 	}
 	xpc_release(d);
@@ -303,7 +303,7 @@ static int enable_or_disable_directory(const char *path, int routine)
 	xpc_dictionary_set_bool(d, routine == 0x320 ? "enable" : "disable", true);
 	int err = _xpc_domain_routine(routine, d, &reply);
 	if (!err) {
-		err = (int)xpc_dictionary_get_int64(reply, routine == 0x320 ? "bootstrap-error" : "bootout-error");
+		err = (int)pear_dictionary_get_int64(reply, routine == 0x320 ? "bootstrap-error" : "bootout-error");
 		xpc_object_t errors = xpc_dictionary_get_value(reply, "errors");
 		extern void xpc_dictionary_apply_f(xpc_object_t, void *, bool (*)(const char *, xpc_object_t, void *));
 		if (errors) xpc_dictionary_apply_f(errors, NULL, enable_error_cb);
@@ -341,7 +341,7 @@ XPC_EXPORT bool launch_service_stats_is_enabled(const char *monitor)
 	xpc_object_t d = xpc_dictionary_create_empty(), reply = NULL;
 	bool r = false;
 	xpc_dictionary_set_string(d, "monitor_id", monitor);
-	if (control_routine(0x387, d, &reply) == 0) r = xpc_dictionary_get_bool(reply, "enabled");
+	if (control_routine(0x387, d, &reply) == 0) r = pear_dictionary_get_bool(reply, "enabled");
 	if (reply) xpc_release(reply);
 	xpc_release(d);
 	return r;
@@ -352,7 +352,7 @@ XPC_EXPORT bool launch_service_stats_is_enabled_4ppse(void) { return launch_serv
 XPC_EXPORT char *launch_path_for_user_service_4coresim(void) { return NULL; }
 
 /* ---- more routines of the domain subsystem ---- */
-extern const char *xpc_dictionary_get_string(xpc_object_t, const char *);
+extern const char *pear_dictionary_get_string(xpc_object_t, const char *);
 extern mach_port_t xpc_dictionary_copy_mach_send(xpc_object_t, const char *);
 extern int xpc_pipe_receive(mach_port_t port, xpc_object_t *msg, uint64_t flags);
 extern int xpc_array_dup_fd(xpc_object_t, size_t);
@@ -360,7 +360,7 @@ extern xpc_object_t xpc_null_create(void);
 extern xpc_object_t xpc_copy(xpc_object_t);
 extern void xpc_array_append_value(xpc_object_t, xpc_object_t);
 extern void xpc_dictionary_set_uuid(xpc_object_t, const char *, const unsigned char *);
-extern uint64_t xpc_dictionary_get_uint64(xpc_object_t, const char *);
+extern uint64_t pear_dictionary_get_uint64(xpc_object_t, const char *);
 #include <bsm/audit.h>
 #include <dispatch/dispatch.h>
 extern size_t xpc_array_get_count(xpc_object_t);
@@ -425,7 +425,7 @@ XPC_EXPORT int launch_get_user_context(uid_t uid, bool loginwindow, mach_port_t 
 	if (!err) {
 		*bootstrap = xpc_dictionary_copy_mach_send(reply, "bootstrap");
 		*exception = xpc_dictionary_copy_mach_send(reply, "exception");
-		err = audit_session_port((au_asid_t)xpc_dictionary_get_uint64(reply, "audit"), audit_session);
+		err = audit_session_port((au_asid_t)pear_dictionary_get_uint64(reply, "audit"), audit_session);
 		xpc_release(reply);
 	}
 	xpc_release(d);
@@ -464,7 +464,7 @@ XPC_EXPORT int launch_trial_factors_active_reload(xpc_object_t *errors)
 	xpc_release(d);
 	if (e) return e;
 	if (!reply) return 0x76;
-	int64_t re = xpc_dictionary_get_int64(reply, "reload-error");
+	int64_t re = pear_dictionary_get_int64(reply, "reload-error");
 	xpc_object_t v = xpc_dictionary_get_value(reply, "errors");
 	if (re == 0) { xpc_release(reply); return 0x76; }	// libxpc: the answer is kept only when there was an error to tell
 	*errors = v && v->isa == XT(dictionary) ? xpc_retain(v) : NULL;
@@ -514,7 +514,7 @@ static void async_error_to(int routine, xpc_object_t d, dispatch_queue_t q, void
 	dispatch_source_set_event_handler(s, ^{
 		xpc_object_t m = NULL;
 		int e = xpc_pipe_receive(port, &m, 0);
-		if (!e) { e = (int)xpc_dictionary_get_int64(m, "error"); xpc_release(m); }
+		if (!e) { e = (int)pear_dictionary_get_int64(m, "error"); xpc_release(m); }
 		handler(e);
 		dispatch_source_cancel(s);
 		Block_release(handler);
@@ -573,7 +573,7 @@ XPC_EXPORT int launch_bootout_user_service_4coresim_with_flags(const char *name,
 	int err = _xpc_domain_routine(0x321, d, &reply);
 	if (!err) {
 		bootout_wait(reply);
-		err = (int)xpc_dictionary_get_int64(reply, "bootout-error");
+		err = (int)pear_dictionary_get_int64(reply, "bootout-error");
 		xpc_object_t errors = xpc_dictionary_get_value(reply, "errors");
 		extern void xpc_dictionary_apply_f(xpc_object_t, void *, bool (*)(const char *, xpc_object_t, void *));
 		if (errors) xpc_dictionary_apply_f(errors, NULL, print_disable_error_cb);
@@ -593,7 +593,7 @@ XPC_EXPORT char *launch_version_for_user_service_4coresim(const char *name)
 	xpc_release(d);
 	if (err) return NULL;
 	xpc_object_t attrs = xpc_dictionary_get_value(reply, "attrs");
-	const char *v = attrs ? xpc_dictionary_get_string(attrs, "version") : NULL;
+	const char *v = attrs ? pear_dictionary_get_string(attrs, "version") : NULL;
 	char *r = v ? strdup(v) : NULL;
 	xpc_release(reply);
 	return r;
@@ -637,11 +637,11 @@ static xpc_object_t translate_attrs(xpc_object_t a)
 	const char *s;
 	static const struct { const char *from, *to; } strs[] = { { "path", "XPCExtensionPath" }, { "bundle-id", "XPCExtensionBundleIdentifier" }, { "version", "XPCExtensionBundleVersion" },
 	    { "XPCExtensionHostBundleIdentifier", "XPCExtensionHostBundleIdentifier" } };
-	for (int i = 0; i < 4; i++) if ((s = xpc_dictionary_get_string(a, strs[i].from))) xpc_dictionary_set_string(r, strs[i].to, s);
-	int host = (int)xpc_dictionary_get_int64(a, "XPCExtensionHostPID"), pid = (int)xpc_dictionary_get_int64(a, "XPCExtensionPID");
+	for (int i = 0; i < 4; i++) if ((s = pear_dictionary_get_string(a, strs[i].from))) xpc_dictionary_set_string(r, strs[i].to, s);
+	int host = (int)pear_dictionary_get_int64(a, "XPCExtensionHostPID"), pid = (int)pear_dictionary_get_int64(a, "XPCExtensionPID");
 	if (host) xpc_dictionary_set_int64(r, "XPCExtensionHostPID", host);
 	if (pid) xpc_dictionary_set_int64(r, "XPCExtensionPID", pid);
-	if (xpc_dictionary_get_bool(a, "XPCExtensionXPCBundle")) xpc_dictionary_set_bool(r, "XPCExtensionXPCBundle", true);
+	if (pear_dictionary_get_bool(a, "XPCExtensionXPCBundle")) xpc_dictionary_set_bool(r, "XPCExtensionXPCBundle", true);
 	return r;
 }
 // the attributes launchd keeps for a process (libxpc: __xpc_connection_copy_attrs, here for a process number: a connection gives its peer's pid)
@@ -680,7 +680,7 @@ XPC_EXPORT xpc_object_t launch_copy_extension_properties(xpc_connection_t c)
 {
 	xpc_object_t a = xpc_connection_copy_attrs_for_connection(c), r = NULL;
 	if (!a) return NULL;
-	if (xpc_dictionary_get_bool(a, "extension")) r = translate_attrs(a);
+	if (pear_dictionary_get_bool(a, "extension")) r = translate_attrs(a);
 	xpc_release(a);
 	return r;
 }
@@ -688,7 +688,7 @@ XPC_EXPORT bool xpc_connection_is_extension(xpc_connection_t c)
 {
 	xpc_object_t a = xpc_connection_copy_attrs_for_connection(c);
 	if (!a) return false;
-	bool r = xpc_dictionary_get_bool(a, "extension");
+	bool r = pear_dictionary_get_bool(a, "extension");
 	xpc_release(a);
 	return r;
 }
@@ -704,7 +704,7 @@ XPC_EXPORT xpc_object_t launch_copy_extension_properties_for_pid(int pid)
 {
 	xpc_object_t a = xpc_connection_copy_attrs_for_pid(pid), r = NULL;
 	if (!a) return NULL;
-	if (xpc_dictionary_get_bool(a, "extension")) r = translate_attrs(a);
+	if (pear_dictionary_get_bool(a, "extension")) r = translate_attrs(a);
 	xpc_release(a);
 	return r;
 }
@@ -868,8 +868,8 @@ XPC_EXPORT int _launch_service_stats_copy_impl(const char *monitor, uint32_t cap
 	xpc_release(shmem);
 	int err = control_routine(0x386, d, &reply);
 	if (err == 0) {
-		out->count = (uint32_t)xpc_dictionary_get_uint64(reply, "count");
-		out->dropped = (uint32_t)xpc_dictionary_get_uint64(reply, "dropped-count");
+		out->count = (uint32_t)pear_dictionary_get_uint64(reply, "count");
+		out->dropped = (uint32_t)pear_dictionary_get_uint64(reply, "dropped-count");
 		xpc_object_t labels = xpc_dictionary_get_value(reply, "labels");
 		out->labels = labels;
 		if (labels) xpc_retain(labels);

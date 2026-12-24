@@ -25,12 +25,12 @@ extern xpc_object_t xpc_bundle_get_info_dictionary(xpc_object_t b);
 extern uintptr_t xpc_bundle_get_property(xpc_object_t b, int property);
 extern xpc_object_t xpc_dictionary_create_empty(void);
 extern xpc_object_t xpc_array_create_empty(void);
-extern bool xpc_dictionary_get_bool(xpc_object_t d, const char *key);
+extern bool pear_dictionary_get_bool(xpc_object_t d, const char *key);
 extern void xpc_dictionary_set_bool(xpc_object_t d, const char *key, bool v);
 extern xpc_object_t xpc_array_get_value(xpc_object_t a, size_t i);
 extern size_t xpc_array_get_count(xpc_object_t a);
 extern size_t xpc_dictionary_get_count(xpc_object_t d);
-extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
+extern bool pear_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
 extern void xpc_dictionary_set_value(xpc_object_t d, const char *key, xpc_object_t v);
 extern void xpc_transactions_enable(void);
 extern void xpc_track_activity(void);
@@ -126,7 +126,7 @@ static void uncork_locked(void)
 	xpc_object_t sys = xpc_dictionary_create_empty(), rest = xpc_dictionary_create_empty();
 	dom_init_done = true;
 	if (initial_images) {
-		xpc_dictionary_apply(initial_images, ^bool(const char *path, xpc_object_t v) {
+		pear_dictionary_apply(initial_images, ^bool(const char *path, xpc_object_t v) {
 			(void)v;
 			xpc_dictionary_set_uint64(has_prefix(path, "/System/Library/Frameworks/") || has_prefix(path, "/System/Library/PrivateFrameworks/") ? sys : rest, path, 2);
 			return true;
@@ -208,7 +208,7 @@ XPC_EXPORT int xpc_add_bundle_with_lwcr(const char *path, uint64_t flags, xpc_ob
 	xpc_dictionary_set_value(d, "lwcr", lwcr);
 	int e = xpc_launchd_routine(0x320, d, &reply);
 	xpc_release(d);
-	if (!e && reply) e = (int)xpc_dictionary_get_int64(reply, "bootstrap-error");
+	if (!e && reply) e = (int)pear_dictionary_get_int64(reply, "bootstrap-error");
 	if (reply) xpc_release(reply);
 	xpc_release(paths);
 	return e == 0x7c || e == 0x24 ? 0 : e;
@@ -217,7 +217,7 @@ XPC_EXPORT int xpc_add_bundle_with_lwcr(const char *path, uint64_t flags, xpc_ob
 XPC_EXPORT void xpc_add_bundles_for_domain(xpc_object_t domain, xpc_object_t paths)
 {
 	xpc_uncork_domain();
-	int64_t pid = xpc_dictionary_get_int64(domain, "pid");
+	int64_t pid = pear_dictionary_get_int64(domain, "pid");
 	if (!pid) xpc_api_misuse("Bogus domain object.");
 	xpc_object_t d = xpc_dictionary_create_empty(), reply = NULL;
 	xpc_dictionary_set_uint64(d, "type", 5);
@@ -245,7 +245,7 @@ static void fetch_info(void)
 	int e = xpc_launchd_routine(0x2ce, d, &reply);
 	xpc_release(d);
 	if (e) { svc_error = strdup(xpc_strerror(e)); return; }
-	const char *id = xpc_dictionary_get_string(reply, "identifier");
+	const char *id = pear_dictionary_get_string(reply, "identifier");
 	svc_identifier = id ? strdup(id) : NULL;
 	xpc_object_t v = xpc_dictionary_get_value(reply, "xpcservice-dict");
 	svc_dict = v ? xpc_retain(v) : NULL;
@@ -363,7 +363,7 @@ static id make_pool(void)
 }
 static id ns_string_for_key(xpc_object_t d, const char *key)
 {
-	const char *s = xpc_dictionary_get_string(d, key);
+	const char *s = pear_dictionary_get_string(d, key);
 	Class c = objc_getClass("NSString");
 	if (!s || !c) return NULL;
 	return ((id (*)(id, SEL, const char *))objc_msgSend)((id)c, sel_registerName("stringWithUTF8String:"), s);
@@ -374,9 +374,9 @@ static void objc_main(xpc_object_t dict)
 {
 	if (!dict || xpc_get_type(dict) != XT(dictionary)) config_error("Configuration error: Invalid XPCService dictionary.");
 	xpc_retain(dict);
-	const char *profile = xpc_dictionary_get_string(dict, "_SandboxProfile");
+	const char *profile = pear_dictionary_get_string(dict, "_SandboxProfile");
 	if (profile) {	// the sandbox calls exist on macOS only
-		bool omit = xpc_dictionary_get_bool(dict, "_OmitSandboxParameters");
+		bool omit = pear_dictionary_get_bool(dict, "_OmitSandboxParameters");
 		int (*sbx_check)(pid_t, const char *, int, ...) = dlsym(RTLD_DEFAULT, "sandbox_check");
 		int (*sbx_init)(const char *, uint64_t, char **) = dlsym(RTLD_DEFAULT, "sandbox_init");
 		if (omit && sbx_check && !sbx_check(getpid(), NULL, 0)) config_error("Configuration error: XPC service requested sandbox, but is not sandboxed!");
@@ -395,7 +395,7 @@ static void objc_main(xpc_object_t dict)
 			free(path);
 		}
 	}
-	const char *type = xpc_dictionary_get_string(dict, "RunLoopType");
+	const char *type = pear_dictionary_get_string(dict, "RunLoopType");
 	if (!type) type = "dispatch_main";
 	if (!strcmp(type, "_UIApplicationMain")) {
 		id pool = make_pool();
@@ -440,7 +440,7 @@ static void service_main(void)
 {
 	xpc_object_t dict = copy_xpcservice_dictionary();
 	if (xpc_get_type(dict) != XT(dictionary)) config_error("Configuration error: XPCService is not a dictionary.");
-	bool role = xpc_dictionary_get_bool(dict, "_RoleAccount");
+	bool role = pear_dictionary_get_bool(dict, "_RoleAccount");
 	xpc_object_t allowed = xpc_dictionary_get_value(dict, "_AllowedClients");
 	bool has_allowed = allowed && xpc_get_type(allowed) == XT(array);
 	if (role && !has_allowed) config_error("Configuration error: RoleAccount service does not have an AllowedClients array.");
@@ -510,7 +510,7 @@ XPC_EXPORT char *xpc_get_service_name_from_pid(pid_t pid)
 	int e = xpc_launchd_routine(0x2d5, d, &reply);
 	xpc_release(d);
 	if (e) return NULL;
-	const char *n = xpc_dictionary_get_string(reply, "service-name");
+	const char *n = pear_dictionary_get_string(reply, "service-name");
 	char *r = n ? strdup(n) : NULL;
 	xpc_release(reply);
 	return r;
@@ -529,8 +529,8 @@ XPC_EXPORT xpc_object_t xpc_copy_bootstrap(void)
 	if (e) { XPC_LOG("xpc_copy_bootstrap: %d\n", e); return NULL; }
 	xpc_object_t b = xpc_dictionary_get_value(reply, "bootstrap");
 	size_t n = 0;
-	extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, size_t *);
-	const void *creator = xpc_dictionary_get_data(reply, "creator", &n);
+	extern const void *pear_dictionary_get_data(xpc_object_t, const char *, size_t *);
+	const void *creator = pear_dictionary_get_data(reply, "creator", &n);
 	if (n != sizeof(audit_token_t)) xpc_api_misuse("Bug in libxpc: Invalid audit token in bootstrap dictionary");
 	xpc_object_t copy = b ? xpc_copy(b) : xpc_dictionary_create_empty();
 	if (copy && copy->isa == XT(dictionary)) {

@@ -13,7 +13,7 @@ extern xpc_object_t xpc_dictionary_get_remote_connection(xpc_object_t);
 extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *);
 extern xpc_object_t xpc_array_get_value(xpc_object_t, size_t);
 extern xpc_connection_t xpc_connection_create_from_endpoint(xpc_endpoint_t);
-extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
+extern bool pear_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
 extern int posix_spawnattr_setarchpref_np(posix_spawnattr_t *, size_t, cpu_type_t *, cpu_subtype_t *, size_t *);
 
 #define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
@@ -106,7 +106,7 @@ XPC_EXPORT void xpc_array_apply_f(xpc_object_t o, void *context, bool (*applier)
 // the applier's result is not looked at (measured: all entries are visited whatever it returns)
 XPC_EXPORT void xpc_dictionary_apply_f(xpc_object_t o, void *context, bool (*applier)(const char *, xpc_object_t, void *))
 {
-	xpc_dictionary_apply(o, ^bool(const char *k, xpc_object_t v) { applier(k, v, context); return true; });
+	pear_dictionary_apply(o, ^bool(const char *k, xpc_object_t v) { applier(k, v, context); return true; });
 }
 XPC_EXPORT xpc_object_t xpc_dictionary_get_connection(xpc_object_t o)
 {

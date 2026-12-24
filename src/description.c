@@ -132,6 +132,7 @@ static void describe(struct buf *b, xpc_object_t o, int depth)
 }
 XPC_EXPORT char *xpc_copy_description(xpc_object_t o)
 {
+	if (!o) *(volatile char *)0 = 0;
 	struct buf b = { 0 };
 	if (!o) return strdup("<null>");
 	describe(&b, o, 0);

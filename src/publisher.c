@@ -16,7 +16,7 @@ extern xpc_object_t xpc_dictionary_create_empty(void);
 extern xpc_object_t xpc_array_get_value(xpc_object_t a, size_t i);
 extern size_t xpc_array_get_count(xpc_object_t a);
 extern uint64_t xpc_array_get_uint64(xpc_object_t a, size_t i);
-extern bool xpc_dictionary_get_bool(xpc_object_t d, const char *key);
+extern bool pear_dictionary_get_bool(xpc_object_t d, const char *key);
 extern void xpc_dictionary_set_bool(xpc_object_t d, const char *key, bool v);
 extern void xpc_dictionary_set_value(xpc_object_t d, const char *key, xpc_object_t v);
 extern xpc_connection_t xpc_connection_create_mach_service(const char *name, dispatch_queue_t q, uint64_t flags);
@@ -108,7 +108,7 @@ static void publisher_error(struct publisher *p, int e)
 static void set_subscriptions(struct publisher *p, xpc_object_t reply)
 {
 	xpc_object_t events = xpc_dictionary_get_value(reply, "events");
-	bool loaded = xpc_dictionary_get_bool(reply, "initial-load-completed");
+	bool loaded = pear_dictionary_get_bool(reply, "initial-load-completed");
 	if (!events || xpc_get_type(events) != XT(array)) xpc_api_misuse("Bogus subscription list: not an array");
 	size_t n = xpc_array_get_count(events);
 	if (n & 1) xpc_api_misuse("Bogus subscription list: odd count");
@@ -183,7 +183,7 @@ XPC_EXPORT void xpc_event_publisher_activate(xpc_object_t x)
 		dispatch_source_set_event_handler(p->source, ^{
 			xpc_object_t msg = NULL;
 			int e = xpc_pipe_receive(port, &msg, 0);
-			if (!e && msg) e = (int)xpc_dictionary_get_int64(msg, "error");
+			if (!e && msg) e = (int)pear_dictionary_get_int64(msg, "error");
 			if (msg) xpc_release(msg);
 			if (e) { publisher_error(p, e); return; }
 			fetch_subscriptions(p);
@@ -232,7 +232,7 @@ XPC_EXPORT bool xpc_get_event_name(const char *stream, uint64_t token, char *nam
 	int e = event_routine(0x192, d, &reply);
 	xpc_release(d);
 	if (!e) {
-		const char *n = xpc_dictionary_get_string(reply, "name");
+		const char *n = pear_dictionary_get_string(reply, "name");
 		if (n) { strlcpy(name, n, 0x80); xpc_release(reply); return true; }
 		xpc_release(reply);
 		e = 0x76;
@@ -311,7 +311,7 @@ XPC_EXPORT int xpc_event_publisher_set_event(xpc_object_t x, uint64_t token, xpc
 	int e = event_routine(0x198, d, &reply);
 	if (e) syslog(LOG_ERR, "Could not set XPC event for stream/token/subscriber: %s/%llu/%d: %d: %s", p->name, token, subscriber_pid, e, xpc_strerror(e));
 	else {
-		if (out) *out = xpc_dictionary_get_uint64(reply, "token");
+		if (out) *out = pear_dictionary_get_uint64(reply, "token");
 		xpc_object_t r = reply;
 		dispatch_sync(p->q, ^{ set_subscriptions(p, r); });
 		xpc_release(reply);
@@ -348,7 +348,7 @@ XPC_EXPORT int xpc_event_publisher_create_subscription(xpc_object_t x, const cha
 	int e = event_routine(0x19c, d, &reply);
 	xpc_release(d);
 	if (e) { syslog(LOG_ERR, "Could not create subscription for stream/event/subscriber: %s/%s/%d: %d: %s", stream, name, subscriber_pid, e, xpc_strerror(e)); return e; }
-	uint64_t t = xpc_dictionary_get_uint64(reply, "token");
+	uint64_t t = pear_dictionary_get_uint64(reply, "token");
 	if (!t) { xpc_release(reply); return 0x76; }
 	*out = t;
 	xpc_object_t r = reply;
@@ -374,7 +374,7 @@ XPC_EXPORT int xpc_event_publisher_get_subscriber_asid(xpc_object_t x, uint64_t 
 	int e = event_routine(0x197, d, &reply);
 	xpc_release(d);
 	if (e) { syslog(LOG_ERR, "Could not get asid for stream/token: %s/%llu: %d: %s", p->name, token, e, xpc_strerror(e)); return -1; }
-	int a = (int)xpc_dictionary_get_int64(reply, "asid");
+	int a = (int)pear_dictionary_get_int64(reply, "asid");
 	xpc_release(reply);
 	return a;
 }

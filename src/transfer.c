@@ -13,7 +13,7 @@
 extern xpc_object_t os_transaction_create(const char *description);
 extern xpc_object_t xpc_dictionary_create(const char *const *, const xpc_object_t *, size_t);
 extern void xpc_dictionary_set_uint64(xpc_object_t, const char *, uint64_t);
-extern uint64_t xpc_dictionary_get_uint64(xpc_object_t, const char *);
+extern uint64_t pear_dictionary_get_uint64(xpc_object_t, const char *);
 
 #define IS_FT(o) ((o) && (o)->isa == XT(file_transfer))
 typedef void (^done_block)(int);
@@ -95,7 +95,7 @@ XPC_EXPORT void xpc_file_transfer_cancel(xpc_object_t ft)
 XPC_EXPORT uint64_t xpc_file_transfer_get_size(xpc_object_t o)
 {
 	if (!IS_FT(o)) xpc_wrong_type(o, XT(file_transfer));
-	return xpc_dictionary_get_uint64(((struct xpc_file_transfer_s *)o)->props, "s");
+	return pear_dictionary_get_uint64(((struct xpc_file_transfer_s *)o)->props, "s");
 }
 XPC_EXPORT uint64_t xpc_file_transfer_get_transfer_id(xpc_object_t o)
 {

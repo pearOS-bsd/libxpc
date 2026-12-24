@@ -170,7 +170,7 @@ static void bundle_fill(struct bundle *b, const char *path)
 	}
 	if (!b->info) { b->error = 128; memset(&b->st, 0, sizeof b->st); return; }
 	b->path = strdup(path);
-	const char *exe = xpc_dictionary_get_string(b->info, "CFBundleExecutable");
+	const char *exe = pear_dictionary_get_string(b->info, "CFBundleExecutable");
 	if (exe) {
 		char dir[PATH_MAX], real[PATH_MAX], cand[PATH_MAX];
 		snprintf(dir, sizeof dir, "%s/%s", path, layout[b->variant][0]);

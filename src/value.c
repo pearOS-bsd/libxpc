@@ -19,9 +19,11 @@ XPC_EXPORT struct xpc_bool_s _xpc_bool_true = { ISA(bool), .v = true };
 XPC_EXPORT struct xpc_bool_s _xpc_bool_false = { ISA(bool), .v = false };
 static struct xpc_obj null_object = { ISA(null) };
 
-XPC_EXPORT xpc_object_t xpc_retain(xpc_object_t o) { if (!o) abort(); return _os_object_retain(o); }
-XPC_EXPORT void xpc_release(xpc_object_t o) { if (!o) abort(); _os_object_release(o); }
-XPC_EXPORT xpc_type_t xpc_get_type(xpc_object_t o) { return o->isa; }
+// measured (test/misuse_test.c): NULL given to retain, release, copy, hash or xpc_copy_description is a segmentation fault, xpc_get_type(NULL) is NULL
+static void null_argument(xpc_object_t o) { if (!o) *(volatile char *)0 = 0; }
+XPC_EXPORT xpc_object_t xpc_retain(xpc_object_t o) { null_argument(o); return _os_object_retain(o); }
+XPC_EXPORT void xpc_release(xpc_object_t o) { null_argument(o); _os_object_release(o); }
+XPC_EXPORT xpc_type_t xpc_get_type(xpc_object_t o) { return o ? o->isa : NULL; }
 
 // the name in xpc_type_get_name is the one of the C type, with blanks for mach rights as Apple prints them
 static const struct { xpc_type_t t; const char *name; uint32_t wire; } types[] = {
@@ -247,7 +249,7 @@ static void array_set_owned(xpc_object_t o, size_t i, xpc_object_t v)
 	a->v[i] = v;
 }
 XPC_EXPORT void xpc_array_set_value(xpc_object_t a, size_t i, xpc_object_t v) { array_set_owned(a, i, xpc_retain(v)); }
-XPC_EXPORT void xpc_array_append_value(xpc_object_t a, xpc_object_t v) { array_set_owned(a, XPC_ARRAY_APPEND, xpc_retain(v)); }
+XPC_EXPORT void xpc_array_append_value(xpc_object_t a, xpc_object_t v) { if (!array(a)) wrong_container(a, XT(array)); array_set_owned(a, XPC_ARRAY_APPEND, xpc_retain(v)); }
 XPC_EXPORT size_t xpc_array_get_count(xpc_object_t o) { return array(o) ? array(o)->n : 0; }
 // not an array: NULL; an index at or beyond the count: misuse (decompiled, measured: Apple's library aborts on xpc_array_get_value(a, 9) of a 1-element array)
 XPC_EXPORT xpc_object_t xpc_array_get_value(xpc_object_t o, size_t i)
@@ -256,7 +258,7 @@ XPC_EXPORT xpc_object_t xpc_array_get_value(xpc_object_t o, size_t i)
 	if (i >= array(o)->n) xpc_api_misuse("Attempt to access an out-of-bounds index.");
 	return array(o)->v[i];
 }
-XPC_EXPORT bool xpc_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t))
+bool pear_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t))
 {
 	struct xpc_array_s *a = array(o);
 	for (size_t i = 0; a && i < a->n; i++)
@@ -325,7 +327,7 @@ XPC_EXPORT xpc_object_t xpc_dictionary_get_value(xpc_object_t o, const char *key
 	return e ? e->val : NULL;
 }
 XPC_EXPORT size_t xpc_dictionary_get_count(xpc_object_t o) { return dict(o) ? dict(o)->n : 0; }
-XPC_EXPORT bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t))
+bool pear_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t))
 {
 	struct xpc_dict_s *d = dict(o);
 	for (size_t i = 0; d && i < d->n; i++)
@@ -339,21 +341,37 @@ static void set_owned(xpc_object_t o, const char *key, xpc_object_t v)
 	else if (v) xpc_release(v);
 }
 
-/* ---- typed accessors of both containers ---- */
+XPC_EXPORT bool xpc_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t))
+{
+	if (!array(o)) wrong_container(o, XT(array));
+	return pear_array_apply(o, f);
+}
+XPC_EXPORT bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t))
+{
+	if (!dict(o)) wrong_container(o, XT(dictionary));
+	return pear_dictionary_apply(o, f);
+}
+
+/* ---- typed accessors of both containers ----
+   measured (test/misuse_test.c): a typed getter of a dictionary stops the process when the object is no dictionary (NULL too), the getters of an
+   array answer 0; a double that is not there, or is of another type, is NaN.  pear_dictionary_get_* answer 0 and are for the library itself */
 #define ACCESSORS(name, ctype, create, get) \
 	XPC_EXPORT void xpc_dictionary_set_##name(xpc_object_t d, const char *k, ctype v) { set_owned(d, k, create(v)); } \
-	XPC_EXPORT ctype xpc_dictionary_get_##name(xpc_object_t d, const char *k) { return get(xpc_dictionary_get_value(d, k)); } \
+	ctype pear_dictionary_get_##name(xpc_object_t d, const char *k) { return get(xpc_dictionary_get_value(d, k)); } \
+	XPC_EXPORT ctype xpc_dictionary_get_##name(xpc_object_t d, const char *k) { if (!dict(d)) wrong_container(d, XT(dictionary)); return pear_dictionary_get_##name(d, k); } \
 	XPC_EXPORT void xpc_array_set_##name(xpc_object_t a, size_t i, ctype v) { array_set_owned(a, i, create(v)); } \
 	XPC_EXPORT ctype xpc_array_get_##name(xpc_object_t a, size_t i) { return get(xpc_array_get_value(a, i)); }
 ACCESSORS(bool, bool, xpc_bool_create, xpc_bool_get_value)
 ACCESSORS(int64, int64_t, xpc_int64_create, xpc_int64_get_value)
 ACCESSORS(uint64, uint64_t, xpc_uint64_create, xpc_uint64_get_value)
-ACCESSORS(double, double, xpc_double_create, xpc_double_get_value)
+static double double_of(xpc_object_t o) { return IS(o, double) ? xpc_double_get_value(o) : __builtin_nan(""); }
+ACCESSORS(double, double, xpc_double_create, double_of)
 ACCESSORS(date, int64_t, xpc_date_create, xpc_date_get_value)
 ACCESSORS(string, const char *, xpc_string_create, xpc_string_get_string_ptr)
 
 XPC_EXPORT void xpc_dictionary_set_uuid(xpc_object_t d, const char *k, const unsigned char u[16]) { set_owned(d, k, xpc_uuid_create(u)); }
-XPC_EXPORT const uint8_t *xpc_dictionary_get_uuid(xpc_object_t d, const char *k) { return xpc_uuid_get_bytes(xpc_dictionary_get_value(d, k)); }
+const uint8_t *pear_dictionary_get_uuid(xpc_object_t d, const char *k) { return xpc_uuid_get_bytes(xpc_dictionary_get_value(d, k)); }
+XPC_EXPORT const uint8_t *xpc_dictionary_get_uuid(xpc_object_t d, const char *k) { if (!dict(d)) wrong_container(d, XT(dictionary)); return pear_dictionary_get_uuid(d, k); }
 XPC_EXPORT void xpc_array_set_uuid(xpc_object_t a, size_t i, const unsigned char u[16]) { array_set_owned(a, i, xpc_uuid_create(u)); }
 XPC_EXPORT const uint8_t *xpc_array_get_uuid(xpc_object_t a, size_t i) { return xpc_uuid_get_bytes(xpc_array_get_value(a, i)); }
 XPC_EXPORT void xpc_dictionary_set_data(xpc_object_t d, const char *k, const void *p, size_t n) { set_owned(d, k, xpc_data_create(p, n)); }
@@ -363,7 +381,8 @@ static const void *data_of(xpc_object_t o, size_t *n)
 	if (n) *n = xpc_data_get_length(o);
 	return xpc_data_get_bytes_ptr(o);
 }
-XPC_EXPORT const void *xpc_dictionary_get_data(xpc_object_t d, const char *k, size_t *n) { return data_of(xpc_dictionary_get_value(d, k), n); }
+const void *pear_dictionary_get_data(xpc_object_t d, const char *k, size_t *n) { return data_of(xpc_dictionary_get_value(d, k), n); }
+XPC_EXPORT const void *xpc_dictionary_get_data(xpc_object_t d, const char *k, size_t *n) { if (!dict(d)) wrong_container(d, XT(dictionary)); return pear_dictionary_get_data(d, k, n); }
 XPC_EXPORT const void *xpc_array_get_data(xpc_object_t a, size_t i, size_t *n) { return data_of(xpc_array_get_value(a, i), n); }
 XPC_EXPORT xpc_object_t xpc_dictionary_get_dictionary(xpc_object_t d, const char *k)
 {
@@ -433,6 +452,7 @@ XPC_EXPORT const void *xpc_get_class4NSXPC(xpc_type_t t) { return t; }
 /* ---- copy, equality, hash ---- */
 XPC_EXPORT xpc_object_t xpc_copy(xpc_object_t o)
 {
+	null_argument(o);
 	if (IS(o, null) || IS(o, bool)) return o;
 	if (IS(o, int64) || IS(o, uint64) || IS(o, double) || IS(o, date) || IS(o, pointer)) {
 		struct xpc_num_s *c = num(o->isa);
@@ -467,6 +487,7 @@ XPC_EXPORT xpc_object_t xpc_copy(xpc_object_t o)
 }
 XPC_EXPORT bool xpc_equal(xpc_object_t a, xpc_object_t b)
 {
+	if (!a || !b) { if (a == b) null_argument(a); return false; }
 	if (a == b) return true;
 	if (!a || !b || a->isa != b->isa) return false;
 	if (IS(a, int64) || IS(a, uint64) || IS(a, double) || IS(a, date)) return ((struct xpc_num_s *)a)->v.u == ((struct xpc_num_s *)b)->v.u;
@@ -503,6 +524,7 @@ static size_t hash_bytes(const void *p, size_t n)	// djb2; 5381 for nothing, as 
 }
 XPC_EXPORT size_t xpc_hash(xpc_object_t o)
 {
+	null_argument(o);
 	if (IS(o, int64) || IS(o, uint64) || IS(o, double) || IS(o, date)) return hash_bytes(&((struct xpc_num_s *)o)->v, 8);
 	if (IS(o, data)) return hash_bytes(((struct xpc_data_s *)o)->p, ((struct xpc_data_s *)o)->len);
 	if (IS(o, string)) return hash_bytes(((struct xpc_string_s *)o)->s, ((struct xpc_string_s *)o)->len);

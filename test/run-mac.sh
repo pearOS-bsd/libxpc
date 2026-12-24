@@ -374,4 +374,9 @@ clang -w -O0 -fblocks $D/request_test.c -o $T/request_test || rc=1
 $T/request_test > $T/request.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/request_test > $T/request.ours 2> /dev/null; o=$?
 report "request_test" $T/request.apple $T/request.ours $o
+# NULL and objects of another type given to getters, setters, retain, copy, equal, hash: a value or the end of the process (each in a forked child)
+clang -w -O0 -fblocks $D/misuse_test.c -o $T/misuse_test || rc=1
+$T/misuse_test > $T/misuse.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/misuse_test > $T/misuse.ours 2> /dev/null; o=$?
+report "misuse_test" $T/misuse.apple $T/misuse.ours $o
 exit $rc

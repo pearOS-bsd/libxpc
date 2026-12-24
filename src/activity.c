@@ -32,7 +32,7 @@ extern bool xpc_bool_get_value(xpc_object_t);
 extern int64_t xpc_int64_get_value(xpc_object_t);
 extern uint64_t xpc_uint64_get_value(xpc_object_t);
 extern void xpc_dictionary_set_bool(xpc_object_t, const char *, bool);
-extern int64_t xpc_dictionary_get_int64(xpc_object_t, const char *);
+extern int64_t pear_dictionary_get_int64(xpc_object_t, const char *);
 
 #define IS(o, n) ((o) && (o)->isa == (xpc_type_t)&OBJC_CLASS_$_OS_xpc_##n)
 #define STREAM "com.apple.xpc.activity"
@@ -174,7 +174,7 @@ static void end_running(struct activity *a)
 static void set_state_from_cts(struct activity *a, xpc_object_t reply)	// on a->queue
 {
 	dispatch_assert_queue(a->queue);
-	int64_t s = xpc_dictionary_get_int64(reply, "state");
+	int64_t s = pear_dictionary_get_int64(reply, "state");
 	if (a->state == s && a->last_seqno == a->seqno) return;
 	a->state = s;
 	a->last_seqno = a->seqno;
@@ -281,7 +281,7 @@ static void reg_set_criteria(struct registration *r, struct activity *a, xpc_obj
 	if (r->criteria) xpc_release(r->criteria);
 	if (criteria == CHECK_IN) {
 		r->criteria = managed ? xpc_copy_event(STREAM, r->name) : NULL;
-		if (r->criteria) { r->seqno = xpc_dictionary_get_uint64(r->criteria, "_SequenceNumber"); normalize_criteria(r->criteria); }
+		if (r->criteria) { r->seqno = pear_dictionary_get_uint64(r->criteria, "_SequenceNumber"); normalize_criteria(r->criteria); }
 		else r->seqno = 1;
 	} else {
 		r->seqno++;
@@ -316,11 +316,11 @@ static void setup_control_channel(xpc_object_t event);
 static void dispatch_event(xpc_object_t event, xpc_object_t uconn)
 {
 	bool unmanaged = uconn != NULL;
-	const char *name = xpc_dictionary_get_string(event, unmanaged ? "name" : _xpc_event_key_name);
+	const char *name = pear_dictionary_get_string(event, unmanaged ? "name" : _xpc_event_key_name);
 	if (!name) return;
 	if (!unmanaged && !strcmp(name, "com.apple.xpc.activity.control")) { setup_control_channel(event); return; }
 	xpc_object_t txn = os_transaction_create(name);
-	uint64_t seqno = xpc_dictionary_get_uint64(event, "_SequenceNumber");
+	uint64_t seqno = pear_dictionary_get_uint64(event, "_SequenceNumber");
 	xpc_object_t endpoint = unmanaged ? NULL : xpc_dictionary_get_value(event, "_ReplyEndpoint");
 	__block struct activity *found = NULL;
 	char *nm = strdup(name);
@@ -385,7 +385,7 @@ static void dispatch_event(xpc_object_t event, xpc_object_t uconn)
 					// the publisher tells us that the eligibility changed: {eligible: bool}
 					if (e->isa != XT(dictionary)) return;
 					xpc_object_t el = xpc_dictionary_get_value(e, "eligible");
-					const char *n = xpc_dictionary_get_string(ev, _xpc_event_key_name);
+					const char *n = pear_dictionary_get_string(ev, _xpc_event_key_name);
 					if (!el || !n) return;
 					struct registration *r = find_registration(n);
 					for (struct activity *x = r->first; x; x = x->next)
@@ -515,7 +515,7 @@ XPC_EXPORT bool xpc_activity_should_be_data_budgeted(xpc_object_t xa)
 	__block bool r = false;
 	init();
 	dispatch_sync(aq, ^{
-		const char *p = xpc_dictionary_get_string(a->criteria, "Priority");
+		const char *p = pear_dictionary_get_string(a->criteria, "Priority");
 		if (!p || !strncmp(p, "Maintenance", 11)) { r = true; return; }
 		xpc_object_t b = xpc_dictionary_get_value(a->criteria, "DataBudgeting");
 		if (b) r = xpc_bool_get_value(b);
@@ -620,7 +620,7 @@ static void control_send(xpc_object_t msg, void (^done)(xpc_object_t reply))
 		xpc_release(msg);
 	});
 }
-static int result_of(xpc_object_t r) { int64_t v = xpc_dictionary_get_int64(r, "Result"); return r->isa == XT(dictionary) ? (int)v : 5; }
+static int result_of(xpc_object_t r) { int64_t v = pear_dictionary_get_int64(r, "Result"); return r->isa == XT(dictionary) ? (int)v : 5; }
 
 XPC_EXPORT void xpc_activity_run(const char *identifier, void (^handler)(int result))
 {

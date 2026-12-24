@@ -846,7 +846,7 @@ XPC_EXPORT char *xpc_connection_copy_bundle_id(xpc_connection_t x)
 	char *r = NULL;
 	if (!xpc_launchd_routine(0x2c8, d, &reply) && reply) {
 		xpc_object_t attrs = xpc_dictionary_get_value(reply, "attrs");
-		const char *b = attrs && ((struct xpc_obj *)attrs)->isa == XT(dictionary) ? xpc_dictionary_get_string(attrs, "bundle-id") : NULL;
+		const char *b = attrs && ((struct xpc_obj *)attrs)->isa == XT(dictionary) ? pear_dictionary_get_string(attrs, "bundle-id") : NULL;
 		if (b) r = strdup(b);
 	}
 	if (reply) xpc_release(reply);
@@ -1048,7 +1048,7 @@ extern xpc_object_t xpc_dictionary_create(const char *const *, const xpc_object_
 extern xpc_connection_t xpc_connection_create_from_endpoint(xpc_endpoint_t);
 extern int xpc_launchd_routine(int, xpc_object_t, xpc_object_t *);
 extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *);
-extern const unsigned char *xpc_dictionary_get_uuid(xpc_object_t, const char *);
+extern const unsigned char *pear_dictionary_get_uuid(xpc_object_t, const char *);
 extern void xpc_binprefs_add(void *, int, int);
 extern void *xpc_binprefs_copy(const void *);
 extern uint32_t xpc_binprefs_count(const void *);
@@ -1116,7 +1116,7 @@ static bool service_instance_of_pid(int pid, unsigned char *uuid)
 	int err = xpc_launchd_routine(0x2d0, d, &reply);
 	xpc_release(d);
 	if (err) return false;
-	const unsigned char *u = xpc_dictionary_get_uuid(reply, "instance");
+	const unsigned char *u = pear_dictionary_get_uuid(reply, "instance");
 	if (u) memcpy(uuid, u, 16);
 	xpc_release(reply);
 	return u != NULL;

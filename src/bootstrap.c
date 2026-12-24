@@ -243,7 +243,7 @@ static int port_answer_key(xpc_object_t reply, const char *key, xpc_type_t type,
 {
 	xpc_object_t v = xpc_dictionary_get_value(reply, key);
 	if (!v || v->isa != type) {
-		int e = (int)xpc_dictionary_get_int64(reply, "error");
+		int e = (int)pear_dictionary_get_int64(reply, "error");
 		return e ? e : ESRCH;
 	}
 	*port = ((struct xpc_port_s *)v)->port;
@@ -353,7 +353,7 @@ static kern_return_t plain(mach_port_t bp, int number, xpc_object_t d)
 	xpc_object_t reply = NULL;
 	int err = MACH_PORT_VALID(bp) ? routine(bp, 0x40000000 | number, d, &reply) : EPIPE;
 	if (!err) {
-		err = (int)xpc_dictionary_get_int64(reply, "error");
+		err = (int)pear_dictionary_get_int64(reply, "error");
 		xpc_release(reply);
 	}
 	xpc_release(d);
@@ -379,7 +379,7 @@ XPC_EXPORT kern_return_t bootstrap_check_in3(mach_port_t bp, const char *name, m
 	int err = MACH_PORT_VALID(bp) ? routine(bp, 0x40000000 | ROUTINE_CHECKIN, d, &reply) : EPIPE;
 	if (!err) {
 		err = port_answer(reply, XT(mach_recv), sp);
-		const unsigned char *u = xpc_dictionary_get_uuid(reply, "instance");
+		const unsigned char *u = pear_dictionary_get_uuid(reply, "instance");
 		if (u && instance) memcpy(instance, u, 16);
 		xpc_release(reply);
 	}
@@ -446,7 +446,7 @@ static int event_routine(int number, xpc_object_t d, xpc_object_t *reply)
 	*reply = NULL;
 	int err = MACH_PORT_VALID(bootstrap_port) ? routine(bootstrap_port, 0x40000000 | number, d, reply) : EPIPE;
 	if (!err && *reply) {
-		int e = (int)xpc_dictionary_get_int64(*reply, "error");
+		int e = (int)pear_dictionary_get_int64(*reply, "error");
 		if (e) { xpc_release(*reply); *reply = NULL; err = e; }
 	}
 	return err;
@@ -460,7 +460,7 @@ XPC_EXPORT void xpc_set_event_with_flags(const char *stream, const char *name, x
 	if (descriptor) xpc_dictionary_set_value(d, "descriptor", descriptor);
 	int err = event_routine(0x190, d, &reply);
 	if (err) syslog(LOG_ERR, "Could not set XPC event for stream/key: %s/%s: %d: %s", stream, name, err, xpc_strerror(err));
-	else if (descriptor) syslog(LOG_INFO, "Subscribed to event %s using token %llu", name, xpc_dictionary_get_uint64(reply, "token"));
+	else if (descriptor) syslog(LOG_INFO, "Subscribed to event %s using token %llu", name, pear_dictionary_get_uint64(reply, "token"));
 	if (reply) xpc_release(reply);
 	xpc_release(d);
 }
@@ -526,7 +526,7 @@ XPC_EXPORT void *vproc_swap_string(void *vproc, int key, const char *in, char **
 	(void)vproc;
 	if (in || !out) return (void *)vproc_swap_string;	// setting is not supported
 	xpc_object_t reply = swap_get(key);
-	const char *v = reply ? xpc_dictionary_get_string(reply, "out") : NULL;
+	const char *v = reply ? pear_dictionary_get_string(reply, "out") : NULL;
 	if (v) *out = strdup(v);
 	void *r = v ? NULL : (void *)vproc_swap_string;
 	if (reply) xpc_release(reply);
@@ -538,7 +538,7 @@ XPC_EXPORT void *vproc_swap_integer(void *vproc, int key, const int64_t *in, int
 	if (in || !out) return (void *)vproc_swap_string;
 	xpc_object_t reply = swap_get(key);
 	xpc_object_t v = reply ? xpc_dictionary_get_value(reply, "out") : NULL;
-	if (v) *out = xpc_dictionary_get_int64(reply, "out");
+	if (v) *out = pear_dictionary_get_int64(reply, "out");
 	void *r = v ? NULL : (void *)vproc_swap_string;
 	if (reply) xpc_release(reply);
 	return r;
@@ -558,7 +558,7 @@ int xpc_launchd_routine(int number, xpc_object_t d, xpc_object_t *reply) { retur
 /* ---- endpoints made by the name of a bootstrap service (libxpc: __xpc_endpoint_create_bs, _xpc_look_up_endpoint, decompiled; measured in test/bs_names_test.c) ----
    a look-up (routine 0x324) of {type, handle, lookup-handle 0, flags, name, [instance]}; the answer's port is the endpoint's, its "non-launching" says which
    kind (*kind: 2 launching, 3 non-launching, the value that xpc_connection_set_bs_type takes) */
-extern bool xpc_dictionary_get_bool(xpc_object_t d, const char *key);
+extern bool pear_dictionary_get_bool(xpc_object_t d, const char *key);
 
 static xpc_object_t endpoint_bs(const char *name, uint64_t type, uint64_t handle, const unsigned char *instance, uint64_t flags, uint8_t *kind)
 {
@@ -575,7 +575,7 @@ static xpc_object_t endpoint_bs(const char *name, uint64_t type, uint64_t handle
 	xpc_release(d);
 	if (err) return NULL;	// 1, 3, 124, 156, 159 are quiet in Apple's; the others are logged by os_assumes, which has no output here
 	mach_port_t port = MACH_PORT_NULL;
-	bool nonlaunching = xpc_dictionary_get_bool(reply, "non-launching");
+	bool nonlaunching = pear_dictionary_get_bool(reply, "non-launching");
 	if (port_answer_key(reply, "port", XT(mach_send), &port)) { xpc_release(reply); return NULL; }
 	xpc_release(reply);
 	struct xpc_port_s *e = xpc_alloc(XT(endpoint), sizeof *e);
@@ -605,7 +605,7 @@ XPC_EXPORT bool xpc_endpoint_get_bs_job_handle(xpc_object_t endpoint, unsigned c
 	int err = event_routine(0x3f4, d, &reply);
 	xpc_release(d);
 	if (err) return false;
-	const unsigned char *u = xpc_dictionary_get_uuid(reply, "job-handle");
+	const unsigned char *u = pear_dictionary_get_uuid(reply, "job-handle");
 	if (u) memcpy(uuid, u, 16);
 	xpc_release(reply);
 	return u != NULL;

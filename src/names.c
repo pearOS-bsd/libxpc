@@ -8,7 +8,7 @@
 struct xpc_dict_s;
 extern int xpc_fd_dup(xpc_object_t o);
 extern size_t xpc_dictionary_get_count(xpc_object_t d);
-extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
+extern bool pear_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
 extern void xpc_array_set_value(xpc_object_t a, size_t i, xpc_object_t v);
 extern xpc_object_t xpc_array_get_value(xpc_object_t o, size_t i);
 extern size_t xpc_array_get_count(xpc_object_t o);
@@ -217,7 +217,7 @@ XPC_EXPORT launch_data_t launch_data_dict_lookup(launch_data_t d, const char *ke
 XPC_EXPORT bool launch_data_dict_remove(launch_data_t d, const char *key) { xpc_dictionary_set_value(d, key, NULL); return true; }
 XPC_EXPORT void launch_data_dict_iterate(launch_data_t d, void (*cb)(launch_data_t, const char *, void *), void *ctx)
 {
-	xpc_dictionary_apply(d, ^bool(const char *k, xpc_object_t v) { cb(v, k, ctx); return true; });
+	pear_dictionary_apply(d, ^bool(const char *k, xpc_object_t v) { cb(v, k, ctx); return true; });
 }
 XPC_EXPORT bool launch_data_array_set_index(launch_data_t a, launch_data_t what, size_t i) { xpc_array_set_value(a, i, what); return true; }
 XPC_EXPORT launch_data_t launch_data_array_get_index(launch_data_t a, size_t i) { return xpc_array_get_value(a, i); }
@@ -324,7 +324,7 @@ XPC_EXPORT void xpc_dictionary_handoff_reply_f(xpc_object_t original, dispatch_q
 XPC_EXPORT void xpc_dictionary_send_reply_4SWIFT(xpc_object_t original, xpc_object_t reply)
 {
 	extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
-	extern bool xpc_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
+	extern bool pear_dictionary_apply(xpc_object_t o, bool (^f)(const char *, xpc_object_t));
 	extern void xpc_dictionary_set_value(xpc_object_t, const char *, xpc_object_t);
 	if (!original || original->isa != XT(dictionary)) xpc_api_misuse("Given object not of required type. Given: nil, required: dictionary");
 	struct xpc_dict_s *o = (void *)original;
@@ -334,7 +334,7 @@ XPC_EXPORT void xpc_dictionary_send_reply_4SWIFT(xpc_object_t original, xpc_obje
 	if (!r->reply_id && MACH_PORT_VALID(r->reply_port)) { xpc_dictionary_send_reply(reply); return; }
 	if (!MACH_PORT_VALID(o->reply_port)) xpc_api_misuse("Attempting to send reply dictionary without valid reply port. Did you call xpc_dictionary_create_reply() or XPCDictionary.createReply()?");
 	xpc_object_t nr = xpc_dictionary_create_reply(original);
-	xpc_dictionary_apply(reply, ^bool(const char *k, xpc_object_t v) { xpc_dictionary_set_value(nr, k, v); return true; });
+	pear_dictionary_apply(reply, ^bool(const char *k, xpc_object_t v) { xpc_dictionary_set_value(nr, k, v); return true; });
 	xpc_dictionary_send_reply(nr);
 	xpc_release(nr);
 }

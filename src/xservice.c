@@ -16,7 +16,7 @@ extern void xpc_dictionary_set_bool(xpc_object_t d, const char *key, bool v);
 extern void xpc_dictionary_set_value(xpc_object_t d, const char *key, xpc_object_t v);
 extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
 extern xpc_object_t xpc_fd_create(int fd);
-extern bool xpc_dictionary_get_bool(xpc_object_t d, const char *key);
+extern bool pear_dictionary_get_bool(xpc_object_t d, const char *key);
 
 struct xpc_service_s {
 	XPC_HEADER;
@@ -149,7 +149,7 @@ XPC_EXPORT bool xpc_get_service_identifier_for_token(uint64_t token, char *ident
 	int e = xpc_launchd_routine(0x19a, d, &reply);
 	xpc_release(d);
 	if (!e) {
-		const char *id = xpc_dictionary_get_string(reply, "identifier");
+		const char *id = pear_dictionary_get_string(reply, "identifier");
 		if (id) { strlcpy(identifier, id, 0x80); xpc_release(reply); return true; }
 		xpc_release(reply);
 		e = 0x76;
@@ -164,10 +164,10 @@ XPC_EXPORT uid_t xpc_get_service_uid_for_token(uint64_t token)
 	int e = xpc_launchd_routine(0x19b, d, &reply);
 	xpc_release(d);
 	if (e) { syslog(LOG_ERR, "Could not get uid for token: %llu: %d: %s", token, e, xpc_strerror(e)); return (uid_t)-1; }
-	const char *user = xpc_dictionary_get_string(reply, "user");
+	const char *user = pear_dictionary_get_string(reply, "user");
 	uid_t uid;
 	if (user) { struct passwd *pw = getpwnam(user); uid = pw ? pw->pw_uid : (uid_t)-1; }
-	else uid = (uid_t)xpc_dictionary_get_uint64(reply, "uid");
+	else uid = (uid_t)pear_dictionary_get_uint64(reply, "uid");
 	xpc_release(reply);
 	return uid;
 }
@@ -306,14 +306,14 @@ static void attach_event(struct xpc_service_s *s)
 {
 	xpc_object_t m = NULL;
 	int err = xpc_pipe_receive(s->aport, &m, 0);
-	if (!err) err = (int)xpc_dictionary_get_int64(m, "error");
+	if (!err) err = (int)pear_dictionary_get_int64(m, "error");
 	if (err) {
 		if (m) xpc_release(m);
 		syslog(LOG_ERR, "Could not attach to service: %d: %s", err, xpc_strerror(err));
 		return;
 	}
-	int pid = (int)xpc_dictionary_get_int64(m, "pid"), host_pid = (int)xpc_dictionary_get_int64(m, "hostpid");
-	bool configurable = xpc_dictionary_get_bool(m, "configurable");
+	int pid = (int)pear_dictionary_get_int64(m, "pid"), host_pid = (int)pear_dictionary_get_int64(m, "hostpid");
+	bool configurable = pear_dictionary_get_bool(m, "configurable");
 	if (!s->handle && s->type == 1 && configurable) s->handle = (uint64_t)(int64_t)host_pid;
 	xpc_object_t request = NULL;
 	if (configurable) {
