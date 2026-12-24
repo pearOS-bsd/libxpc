@@ -81,7 +81,7 @@ int main(void)
 		xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0); xpc_dictionary_set_int64(m, "n", 41);
 		xpc_object_t r = xpc_connection_send_message_with_reply_sync(c, m);
 		printf("  reply n = %lld\n", xpc_dictionary_get_int64(r, "n"));
-		xpc_connection_cancel(l); usleep(200000);
+		xpc_connection_cancel(l); sleep(1);	// the invalid event is delivered on a queue: 200 ms was not always enough on a loaded CI runner
 	});
 	child("_f twice, the second one wins", ^{
 		xpc_connection_t l = xpc_connection_create(NULL, q);
@@ -89,7 +89,7 @@ int main(void)
 		xpc_connection_set_event_handler(l, ^(xpc_object_t e) { if (xpc_get_type(e) == XPC_TYPE_ERROR) printf("  block: error\n"); else printf("  block: peer\n"); });
 		_xpc_connection_set_event_handler_f(l, handler_f);
 		xpc_connection_activate(l);
-		xpc_connection_cancel(l); usleep(200000);
+		xpc_connection_cancel(l); sleep(1);	// the invalid event is delivered on a queue: 200 ms was not always enough on a loaded CI runner
 	});
 	child("_f after activation", ^{ xpc_connection_t l = xpc_connection_create(NULL, q); xpc_connection_set_event_handler(l, ^(xpc_object_t e) {}); xpc_connection_activate(l); _xpc_connection_set_event_handler_f(l, handler_f); printf("  survived\n"); });
 	child("block handler after activation", ^{ xpc_connection_t l = xpc_connection_create(NULL, q); xpc_connection_set_event_handler(l, ^(xpc_object_t e) {}); xpc_connection_activate(l); xpc_connection_set_event_handler(l, ^(xpc_object_t e) {}); printf("  survived\n"); });
