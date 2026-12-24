@@ -14,6 +14,18 @@ loaded() { grep -q "xpc_dictionary_create is in $T/lib/libxpc.dylib" $1 || { ech
 # a GitHub runner enforces AMFI: a program signed ad hoc with a com.apple.private.* entitlement is killed at launch (exit 137), with Apple's library
 # as with ours.  Only there, and only when the run with Apple's library was killed, the test is skipped; anywhere else 137 is a failure.
 refused() { [ -n "$GITHUB_ACTIONS" ] && [ $1 = 137 ]; }
+# macOS 26 is what we copy.  The libxpc of macOS 15 (the second runner) is an older library: what it does differently is normalised, what it
+# does not have is skipped, each with the evidence; nothing of this applies on macOS 26
+old=0; [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ] && old=1
+lacks() {	# title source flags...: true (macOS 15 only) when the program does not link because Apple's libxpc there lacks names it calls
+	[ $old = 1 ] || return 1; title=$1; shift
+	clang -w -O0 -fblocks "$@" -o $T/lacks.bin 2> $T/lacks.err && return 1
+	grep -q 'Undefined symbols' $T/lacks.err || return 1
+	echo "== $title: SKIPPED, Apple's libxpc of this macOS does not have: $(sed -n 's/^  "_\(.*\)", referenced from:/\1/p' $T/lacks.err | tr '\n' ' ')"
+}
+oldcrash() {	# files: macOS 15 stops a misusing process with SIGILL where 26 (and ours) use SIGABRT
+	[ $old = 0 ] || sed -i '' 's/signal [46]/signal (misuse)/' "$@"
+}
 report() {	# name expected got status
 	if diff $2 $3 > $T/diff && [ $4 = 0 ]; then echo "== $1: same output as Apple's ($(grep -c '^ok' $3) ok, $(grep -c '^FAIL' $3) FAIL)"
 	else echo "== $1: DIFFERENT (exit $4)"; cat $T/diff; rc=1; fi
@@ -85,6 +97,7 @@ codesign -f -s - --entitlements $T/session.entitlements $T/session_test || rc=1
 $T/session_test > $T/session.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/session_test > $T/session.ours 2> $T/session.ours.err; o=$?
 # two handlers on different queues print one line each, their order is not fixed (Apple's library differs from run to run as well): compare the sorted lines
+[ $old = 0 ] || sed -i '' 's/Reason: Client is gone/Reason: client is gone/' $T/session.ours
 sort -o $T/session.apple $T/session.apple; sort -o $T/session.ours $T/session.ours
 report "session_test (lines sorted)" $T/session.apple $T/session.ours $o
 grep "not implemented" $T/session.ours.err | sort | uniq -c
@@ -222,16 +235,20 @@ if diff $T/actn.apple $T/actn.ours > $T/diff; then echo "== xpc_activity names: 
 clang -w -O0 -fblocks $D/values2_test.c -o $T/values2 || rc=1
 $T/values2 > $T/values2.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/values2 > $T/values2.ours 2>/dev/null
+oldcrash $T/values2.apple $T/values2.ours
+[ $old = 0 ] || sed -i '' -e '/^plain date range /d' -e '/^audit token: /d' $T/values2.apple $T/values2.ours	# 15: another answer for both
 if diff $T/values2.apple $T/values2.ours > $T/diff; then echo "== values2_test: same output as Apple's ($(wc -l < $T/values2.apple | tr -d ' ') lines)"; else echo "== values2_test: DIFFERENT"; cat $T/diff; rc=1; fi
 # questions to launchd: launch_msg, launch_get_service_enabled, vproc*, routines
 clang -w -O0 -fblocks $D/launchd_test.c -o $T/launchd_test || rc=1
 $T/launchd_test > $T/launchd.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/launchd_test > $T/launchd.ours 2>/dev/null
 if diff $T/launchd.apple $T/launchd.ours > $T/diff; then echo "== launchd_test: same output as Apple's ($(wc -l < $T/launchd.apple | tr -d ' ') lines)"; else echo "== launchd_test: DIFFERENT"; cat $T/diff; rc=1; fi
+if ! lacks "launchd2_test" $D/launchd2_test.c; then
 clang -w -O0 -fblocks $D/launchd2_test.c -o $T/launchd2_test || rc=1
 $T/launchd2_test > $T/launchd2.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/launchd2_test > $T/launchd2.ours 2>/dev/null
 if diff $T/launchd2.apple $T/launchd2.ours > $T/diff; then echo "== launchd2_test: same output as Apple's ($(wc -l < $T/launchd2.apple | tr -d ' ') lines)"; else echo "== launchd2_test: DIFFERENT"; cat $T/diff; rc=1; fi
+fi
 clang -w -O0 -fblocks $D/system_test.c -o $T/system_test || rc=1
 $T/system_test > $T/system.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/system_test > $T/system.ours 2>/dev/null
@@ -252,21 +269,27 @@ clang -w -O0 -fblocks $D/serialization_test.c -o $T/serialization_test || rc=1
 $T/serialization_test > $T/serialization.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/serialization_test > $T/serialization.ours 2>/dev/null
 if diff $T/serialization.apple $T/serialization.ours > $T/diff; then echo "== serialization_test: same output as Apple's ($(wc -l < $T/serialization.apple | tr -d ' ') lines)"; else echo "== serialization_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+if ! lacks "string_cache_test" $D/string_cache_test.c; then
 clang -w -O0 -fblocks $D/string_cache_test.c -o $T/string_cache_test || rc=1
 $T/string_cache_test > $T/string_cache.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/string_cache_test > $T/string_cache.ours 2>/dev/null
 if diff $T/string_cache.apple $T/string_cache.ours > $T/diff; then echo "== string_cache_test: same output as Apple's ($(wc -l < $T/string_cache.apple | tr -d ' ') lines)"; else echo "== string_cache_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+fi
 clang -w -O0 -fblocks $D/format_test.c -o $T/format_test || rc=1
 $T/format_test > $T/format.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/format_test > $T/format.ours 2>/dev/null
+oldcrash $T/format.apple $T/format.ours
 if diff $T/format.apple $T/format.ours > $T/diff; then echo "== format_test: same output as Apple's ($(wc -l < $T/format.apple | tr -d ' ') lines)"; else echo "== format_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+if ! lacks "plist_cache_test" $D/plist_cache_test.c -framework CoreFoundation; then
 clang -w -O0 -fblocks $D/plist_cache_test.c -framework CoreFoundation -o $T/plist_cache_test || rc=1
 $T/plist_cache_test > $T/plist_cache.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/plist_cache_test > $T/plist_cache.ours 2>/dev/null
 if diff $T/plist_cache.apple $T/plist_cache.ours > $T/diff; then echo "== plist_cache_test: same output as Apple's ($(wc -l < $T/plist_cache.apple | tr -d ' ') lines)"; else echo "== plist_cache_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+fi
 clang -w -O0 -fblocks $D/listener_test.c -o $T/listener_test || rc=1
 $T/listener_test > $T/listener.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/listener_test > $T/listener.ours 2>/dev/null
+[ $old = 0 ] || sed -i '' 's/Connection init failed at /failed at /' $T/listener.apple $T/listener.ours
 if diff $T/listener.apple $T/listener.ours > $T/diff; then echo "== listener_test: same output as Apple's ($(wc -l < $T/listener.apple | tr -d ' ') lines)"; else echo "== listener_test: DIFFERENT"; cat $T/diff | head -20; rc=1; fi
 # xpc_service_set_attach_handler: launchd asks for an entitlement of the caller (AMFI is off in the test VM)
 cat > $T/attach.ent <<'ENT'
@@ -283,6 +306,7 @@ else
 	report attach_test $T/attach.apple $T/attach.ours $o
 fi
 # the table of xpc_extension_type_init, and the lines of os_transaction_log_active in the log (Apple: os_log, ours: syslog, the text is the same)
+if ! lacks "txn_ext_test" $D/txn_ext_test.c; then
 clang -w -O0 $D/txn_ext_test.c -o $T/txn_ext_test || rc=1
 $T/txn_ext_test > $T/txn_ext.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/txn_ext_test > $T/txn_ext.ours 2>/dev/null
@@ -291,6 +315,7 @@ txnlog() { sleep 2; /usr/bin/log show --last 60s --style compact --predicate "pr
 txnlog $($T/txn_ext_test log | head -1) > $T/txn_log.apple 2>/dev/null
 txnlog $(DYLD_LIBRARY_PATH=$T/lib $T/txn_ext_test log | head -1) > $T/txn_log.ours 2>/dev/null
 if diff $T/txn_log.apple $T/txn_log.ours > $T/diff; then echo "== txn_ext_test (log): same lines as Apple's ($(wc -l < $T/txn_log.apple | tr -d ' ') lines)"; else echo "== txn_ext_test (log): DIFFERENT"; cat $T/diff | head -20; rc=1; fi
+fi
 clang -w -O0 -fblocks $D/pipe2_test.c -o $T/pipe2_test || rc=1
 $T/pipe2_test > $T/pipe2.apple 2>/dev/null
 DYLD_LIBRARY_PATH=$T/lib $T/pipe2_test > $T/pipe2.ours 2>/dev/null
@@ -331,10 +356,12 @@ for k in "client ours, service apple" "client apple, service ours" "client ours,
 	awk -v k="== $k" '$0 == k {p=1; next} /^==/ {p=0} p' $T/svc.out > $T/svc.one
 	if diff $T/svc.base $T/svc.one > $T/diff && [ -s $T/svc.base ]; then echo "== XPC service, $k: same output as Apple's pair"; else echo "== XPC service, $k: DIFFERENT"; cat $T/diff; rc=1; fi
 done
+if ! lacks "bundles, bootstrap, service names" $D/service_names_test.c; then
 clang -w -O0 $D/service_names_test.c -o $T/svn || rc=1
 $T/svn $T/svc/App.app > $T/svn.apple 2>&1
 DYLD_LIBRARY_PATH=$T/lib $T/svn $T/svc/App.app > $T/svn.ours 2>&1
 if diff $T/svn.apple $T/svn.ours > $T/diff; then echo "== bundles, bootstrap, service names: same output as Apple's"; else echo "== bundles, bootstrap, service names: DIFFERENT"; cat $T/diff; rc=1; fi
+fi
 # event publisher: a publisher job (EventMonitor) fires events to a subscriber job (LaunchEvents), the four pairs of Apple's library and ours print the same lines
 cp -R $D/publisher $T/pub && ( cd $T/pub && OURS=$T/lib sh run.sh > $T/pub.out 2>&1 ); p=$?
 [ $p = 77 ] && grep SKIPPED $T/pub.out
@@ -347,6 +374,7 @@ done
 clang -w -O0 -fblocks $D/transfer_test.c -o $T/transfer_test || rc=1
 $T/transfer_test > $T/transfer.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/transfer_test > $T/transfer.ours 2> /dev/null; o=$?
+oldcrash $T/transfer.apple $T/transfer.ours
 report "transfer_test" $T/transfer.apple $T/transfer.ours $o
 # xpc_traverse_serialized_data: the events of the walk over bytes of Apple's serialization, the answers of the handler, damaged bytes
 clang -w -O0 $D/traverse_test.c -o $T/traverse_test || rc=1
@@ -356,17 +384,21 @@ report "traverse_test" $T/traverse.apple $T/traverse.ours $o
 # __xpc_vtables: the table of the types (ids, names, which operations, sizes) and what copy, equal and hash through it give
 clang -w -O0 $D/vtables_test.c -o $T/vtables_test || rc=1
 $T/vtables_test > $T/vtables.apple 2> /dev/null; a=$?
+if [ $old = 1 ] && [ $a = 139 ]; then echo "== vtables_test: SKIPPED, the program segfaults with Apple's libxpc of this macOS (another layout of __xpc_vtables)"; else
 DYLD_LIBRARY_PATH=$T/lib $T/vtables_test > $T/vtables.ours 2> /dev/null; o=$?
 report "vtables_test" $T/vtables.apple $T/vtables.ours $o
+fi
 # xpc_receive_mach_msg, __xpc_payload_create_from_mach_msg (OS_xpc_payload), the accessors of a received dictionary's request
 clang -w -O0 $D/receive_test.c -lobjc -o $T/receive_test || rc=1
 $T/receive_test > $T/receive.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/receive_test > $T/receive.ours 2> /dev/null; o=$?
+oldcrash $T/receive.apple $T/receive.ours
 report "receive_test" $T/receive.apple $T/receive.ours $o
 # the remote transport: xpc_install_remote_hooks, xpc_receive_remote_msg, xpc_get_attachment_endpoint, the reply message id
 clang -w -O0 $D/remote_test.c -o $T/remote_test || rc=1
 $T/remote_test > $T/remote.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/remote_test > $T/remote.ours 2> /dev/null; o=$?
+oldcrash $T/remote.apple $T/remote.ours
 report "remote_test" $T/remote.apple $T/remote.ours $o
 # __xpc_pipe_handle_mig and xpc_pipe_routine_forward on real ports
 clang -w -O0 $D/mig_test.c -o $T/mig_test || rc=1
