@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <Availability.h>
+#define PEER_REQUIREMENTS (__MAC_OS_X_VERSION_MAX_ALLOWED >= 260000)	// xpc/peer_requirement.h is new in macOS 26 (the SDK of 15 has no type, no function)
 
 // a description with the addresses cut out ("0x7f...": run to run they differ)
 static void show(const char *what, const char *d)
@@ -39,6 +41,7 @@ static void err(const char *what, xpc_rich_error_t e)
 	show("  xpc_copy_description", d);
 	free(d);
 }
+#if PEER_REQUIREMENTS
 static void req(const char *what, xpc_peer_requirement_t r, xpc_rich_error_t e)
 {
 	printf("%s: %s\n", what, r ? "created" : "NULL");
@@ -48,6 +51,7 @@ static void req(const char *what, xpc_peer_requirement_t r, xpc_rich_error_t e)
 	}
 	if (e) err("  error", e);
 }
+#endif
 
 extern xpc_listener_t xpc_listener_create_anonymous(dispatch_queue_t, uint64_t, void (^)(xpc_session_t));
 extern xpc_endpoint_t xpc_listener_create_endpoint(xpc_listener_t);
@@ -147,6 +151,7 @@ static void loopback(void)
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
+#if PEER_REQUIREMENTS
 	xpc_rich_error_t e = NULL;
 	xpc_peer_requirement_t r;
 	r = xpc_peer_requirement_create_entitlement_exists("com.apple.test.exists", &e); req("exists", r, e); e = NULL;
@@ -163,6 +168,7 @@ int main(void)
 	xpc_object_t q = xpc_dictionary_create_empty();
 	r = xpc_peer_requirement_create_lwcr(q, &e); req("lwcr empty dictionary", r, e); e = NULL;
 	xpc_release(q);
+#endif
 	loopback();
 	return 0;
 }

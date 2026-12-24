@@ -7,7 +7,7 @@ D=$(cd "$(dirname "$0")" && pwd); LIB=$1; [ -f "$LIB" ] || { echo "usage: $0 lib
 T=$(mktemp -d /tmp/pear-xpc.XXXXXX) || exit 1; T=$(cd $T && pwd -P); dom=gui/$(id -u)
 trap 'launchctl bootout $dom/org.pearos.xpctest 2>/dev/null; rm -rf $T' EXIT
 mkdir $T/lib; cp "$LIB" $T/lib/libxpc.dylib; codesign -f -s - $T/lib/libxpc.dylib || exit 1
-clang -w -O1 $D/xpc_test.c -framework CoreFoundation -o $T/xpc_test || exit 1
+clang -w -O1 $D/xpc_test.c -framework CoreFoundation -o $T/xpc_test || rc=1
 export XPC_WHICH=1
 rc=0
 loaded() { grep -q "xpc_dictionary_create is in $T/lib/libxpc.dylib" $1 || { echo "FAIL: ours was not the library in use ($1)"; rc=1; }; }
@@ -31,7 +31,7 @@ if [ $o != 0 ]; then
 fi
 
 # the names that were stubs: values, replies, transactions (each case in a forked child), invalidation reasons, launch_data
-clang -w -O0 $D/names_test.c -o $T/names_test || exit 1
+clang -w -O0 $D/names_test.c -o $T/names_test || rc=1
 $T/names_test > $T/names.apple 2> $T/names.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/names_test > $T/names.ours 2> $T/names.ours.err; o=$?
 # macOS 26 is what we copy: macOS 15 has fewer launchd error texts (163 and up) and says "failed at lookup" without "Connection init"
@@ -42,37 +42,37 @@ report "names_test" $T/names.apple $T/names.ours $o
 grep "not implemented" $T/names.ours.err | sort | uniq -c
 
 # the short and clean descriptions of every value type
-clang -w -O0 $D/desc_test.c -o $T/desc_test || exit 1
+clang -w -O0 $D/desc_test.c -o $T/desc_test || rc=1
 $T/desc_test > $T/desc.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/desc_test > $T/desc.ours 2> /dev/null; o=$?
 report "desc_test" $T/desc.apple $T/desc.ours $o
 
 # bootstrap_* beyond look_up and check_in (register, per user, root, the ones launchd refuses)
-clang -w -O0 $D/bs_test.c -o $T/bs_test || exit 1
+clang -w -O0 $D/bs_test.c -o $T/bs_test || rc=1
 $T/bs_test > $T/bs.apple 2> $T/bs.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_test > $T/bs.ours 2> $T/bs.ours.err; o=$?
 report "bs_test" $T/bs.apple $T/bs.ours $o
 
 # xpc_connection_activate looks a named service up at once (a missing service: the connection is invalid before any send)
-clang -w -O0 $D/activate_lookup_test.c -o $T/activate_lookup_test || exit 1
+clang -w -O0 $D/activate_lookup_test.c -o $T/activate_lookup_test || rc=1
 $T/activate_lookup_test > $T/actl.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/activate_lookup_test > $T/actl.ours 2> /dev/null; o=$?
 report "activate_lookup_test" $T/actl.apple $T/actl.ours $o
 
 # xpc_pipe_create by name: the handshake of a pipe (containermanagerd answers Apple's request; it dropped ours before the handshake was written)
-clang -w -O0 $D/pipe_test.c -o $T/pipe_test || exit 1
+clang -w -O0 $D/pipe_test.c -o $T/pipe_test || rc=1
 $T/pipe_test > $T/pipe.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/pipe_test > $T/pipe.ours 2> /dev/null; o=$?
 report "pipe_test" $T/pipe.apple $T/pipe.ours $o
 
 # xpc_endpoint_create_bs_*, xpc_connection_set/get_bs_type, seal, set_logging, kill ... (names that were stubs)
-clang -w -O0 $D/bs_names_test.c -o $T/bs_names_test || exit 1
+clang -w -O0 $D/bs_names_test.c -o $T/bs_names_test || rc=1
 $T/bs_names_test > $T/bsn.apple 2> $T/bsn.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/bs_names_test > $T/bsn.ours 2> $T/bsn.ours.err; o=$?
 report "bs_names_test" $T/bsn.apple $T/bsn.ours $o
 
 # bundles: xpc_bundle_create, _create_main, _get_property
-clang -w -O0 $D/bundle_test.c -o $T/bundle_test || exit 1
+clang -w -O0 $D/bundle_test.c -o $T/bundle_test || rc=1
 $T/bundle_test > $T/bundle.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/bundle_test > $T/bundle.ours 2> /dev/null; o=$?
 report "bundle_test" $T/bundle.apple $T/bundle.ours $o
@@ -80,8 +80,8 @@ report "bundle_test" $T/bundle.apple $T/bundle.ours $o
 cat > $T/session.entitlements <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>
 EOF
-clang -w -O0 -fblocks $D/session_test.c -o $T/session_test || exit 1
-codesign -f -s - --entitlements $T/session.entitlements $T/session_test || exit 1
+clang -w -O0 -fblocks $D/session_test.c -o $T/session_test || rc=1
+codesign -f -s - --entitlements $T/session.entitlements $T/session_test || rc=1
 $T/session_test > $T/session.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/session_test > $T/session.ours 2> $T/session.ours.err; o=$?
 # two handlers on different queues print one line each, their order is not fixed (Apple's library differs from run to run as well): compare the sorted lines
@@ -90,39 +90,43 @@ report "session_test (lines sorted)" $T/session.apple $T/session.ours $o
 grep "not implemented" $T/session.ours.err | sort | uniq -c
 
 # xpc_connection_copy_bundle_id, xpc_is_kind_of_xpc_object4NSXPC
-clang -w -O0 $D/bundle_id_test.c -o $T/bundle_id_test || exit 1
+clang -w -O0 $D/bundle_id_test.c -o $T/bundle_id_test || rc=1
 $T/bundle_id_test > $T/bid.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/bundle_id_test > $T/bid.ours 2> /dev/null; o=$?
 report "bundle_id_test" $T/bid.apple $T/bid.ours $o
 
 # xpc_dictionary_handoff_reply
-clang -w -O0 $D/handoff_test.c -o $T/handoff_test || exit 1
+clang -w -O0 $D/handoff_test.c -o $T/handoff_test || rc=1
 $T/handoff_test > $T/hand.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/handoff_test > $T/hand.ours 2> /dev/null; o=$?
 report "handoff_test" $T/hand.apple $T/hand.ours $o
 
 # xpc_copy_entitlement_for_token with a NULL name (BiomeFoundation) and a token of -1
-clang -w -O0 $D/entitlement_test.c -o $T/entitlement_test || exit 1
+clang -w -O0 $D/entitlement_test.c -o $T/entitlement_test || rc=1
 $T/entitlement_test > $T/ent.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/entitlement_test > $T/ent.ours 2> /dev/null; o=$?
 report "entitlement_test" $T/ent.apple $T/ent.ours $o
 
 # xpc_array_set_pointer, xpc_array_get_pointer
-clang -w -O0 $D/array_pointer_test.c -o $T/array_pointer_test || exit 1
+clang -w -O0 $D/array_pointer_test.c -o $T/array_pointer_test || rc=1
 $T/array_pointer_test > $T/ap.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/array_pointer_test > $T/ap.ours 2> /dev/null; o=$?
 report "array_pointer_test" $T/ap.apple $T/ap.ours $o
 
+if [ "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -lt 26 ]; then
+	echo "== peer_test: SKIPPED, peer requirements (xpc/peer_requirement.h) are not in the SDK or the libxpc of this macOS"
+else
 # peer requirements checked against a peer (the test is its own peer: a listener and a client of its endpoint)
-clang -w -O0 -fblocks $D/peer_test.c -o $T/peer_test || exit 1
-codesign -f -s - --entitlements $T/session.entitlements $T/peer_test || exit 1
+clang -w -O0 -fblocks $D/peer_test.c -o $T/peer_test || rc=1
+codesign -f -s - --entitlements $T/session.entitlements $T/peer_test || rc=1
 $T/peer_test > $T/peer.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib PEAR_XPC_TRACE=1 $T/peer_test > $T/peer.ours 2> $T/peer.ours.err; o=$?
 report "peer_test" $T/peer.apple $T/peer.ours $o
 grep "not implemented" $T/peer.ours.err | sort | uniq -c
 
+fi
 # xpc_copy_entitlements_data_for_token: unsigned and signed ad hoc with an entitlement
-clang -w -O0 $D/entitlement_data_test.c -o $T/entdata || exit 1
+clang -w -O0 $D/entitlement_data_test.c -o $T/entdata || rc=1
 printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>org.pearos.test</key><true/></dict></plist>' > $T/ent.plist
 # (the signed one is a new file: signing in place a program that already ran gets it killed, the kernel keeps the old signature of the file)
 cp $T/entdata $T/entdata.signed; codesign -f -s - --entitlements $T/ent.plist $T/entdata.signed || exit 1
@@ -135,7 +139,7 @@ for v in plain signed; do
 done
 
 # the string constants (XPC_ACTIVITY_*, ...): the value each exported pointer has
-clang -w -O0 $D/data_test.c -o $T/data_test || exit 1
+clang -w -O0 $D/data_test.c -o $T/data_test || rc=1
 $T/data_test < $D/data-names.txt > $T/data.apple 2> /dev/null; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/data_test < $D/data-names.txt > $T/data.ours 2> /dev/null; o=$?
 # a constant that this macOS does not have (the list is macOS 26's) is left out on both sides
@@ -143,7 +147,7 @@ for n in $(grep '	MISSING' $T/data.apple | cut -f1); do sed -i '' "/^$n	/d" $T/d
 report "data_test ($(wc -l < $D/data-names.txt | tr -d ' ') constants)" $T/data.apple $T/data.ours $o
 
 # Apple's frameworks and tools on top of each library; the tools are copies signed ad hoc, so that DYLD_LIBRARY_PATH applies to them
-clang -w -O1 -fobjc-arc $D/foundation_test.m -framework Foundation -o $T/foundation_test || exit 1
+clang -w -O1 -fobjc-arc $D/foundation_test.m -framework Foundation -o $T/foundation_test || rc=1
 for p in /usr/bin/defaults /usr/bin/plutil /usr/bin/curl /usr/bin/sips; do cp $p $T/ && codesign -f -s - $T/$(basename $p) 2>/dev/null; done
 printf 'P6 64 64 255\n' > $T/in.ppm; head -c 12288 /dev/zero >> $T/in.ppm
 cat > $T/tools.sh <<EOF
