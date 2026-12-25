@@ -536,6 +536,8 @@ XPC_EXPORT void *vproc_swap_integer(void *vproc, int key, const int64_t *in, int
 {
 	(void)vproc;
 	if (in || !out) return (void *)vproc_swap_string;
+	// VPROC_GSK_IS_MANAGED: not a question to launchd, it is XPC_FLAGS bit 0 of the process (configd asks it and forks itself away from its job on a "no")
+	if (key == 5) { *out = (int64_t)(xpc_init_flags() & 1); return NULL; }
 	xpc_object_t reply = swap_get(key);
 	xpc_object_t v = reply ? xpc_dictionary_get_value(reply, "out") : NULL;
 	if (v) *out = pear_dictionary_get_int64(reply, "out");
