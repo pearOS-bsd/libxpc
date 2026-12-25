@@ -338,7 +338,7 @@ static xpc_object_t deser_container(struct in *s, bool is_array)
 		}
 		xpc_object_t v = get_value(s);
 		if (!v) break;
-		if (key) dict_put_owned((struct xpc_dict_s *)r, key, v);
+		if (key) dict_put_owned_wire((struct xpc_dict_s *)r, key, v);
 		else array_put_owned((struct xpc_array_s *)r, v);
 	}
 	return r;

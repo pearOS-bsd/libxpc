@@ -77,6 +77,12 @@ $T/equal_test > $T/equal.apple 2> $T/equal.apple.err; a=$?
 DYLD_LIBRARY_PATH=$T/lib $T/equal_test > $T/equal.ours 2> $T/equal.ours.err; o=$?
 report "equal_test" $T/equal.apple $T/equal.ours $o
 
+# the order of a dictionary's keys (test/dict_order_test.c)
+clang -w -O0 -fblocks $D/dict_order_test.c -o $T/dict_order_test || rc=1
+$T/dict_order_test > $T/order.apple 2> /dev/null; a=$?
+DYLD_LIBRARY_PATH=$T/lib $T/dict_order_test > $T/order.ours 2> /dev/null; o=$?
+report "dict_order_test" $T/order.apple $T/order.ours $o
+
 # xpc_connection_activate looks a named service up at once (a missing service: the connection is invalid before any send)
 clang -w -O0 $D/activate_lookup_test.c -o $T/activate_lookup_test || rc=1
 $T/activate_lookup_test > $T/actl.apple 2> /dev/null; a=$?

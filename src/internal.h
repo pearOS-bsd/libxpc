@@ -69,7 +69,8 @@ struct xpc_uuid_s { XPC_HEADER; unsigned char u[16]; };
 struct xpc_port_s { XPC_HEADER; mach_port_t port; };					// fd (a fileport), mach_send, mach_recv, endpoint
 struct xpc_shmem_s { XPC_HEADER; mach_port_t port; uint64_t size; void *region; };
 struct xpc_array_s { XPC_HEADER; xpc_object_t *v; size_t n, cap; };
-struct xpc_entry { char *key; xpc_object_t val; xpc_object_t keyobj; };	// keyobj: the string of a string cache that is the key (xpc_dictionary_set_value_with_key_string_cache), retained
+struct xpc_entry { char *key; xpc_object_t val; xpc_object_t keyobj; bool wire; };	// wire: came in a message (value.c, dictionaries)
+//	// keyobj: the string of a string cache that is the key (xpc_dictionary_set_value_with_key_string_cache), retained
 struct xpc_dict_s {
 	XPC_HEADER;
 	struct xpc_entry *e; size_t n, cap;
@@ -131,6 +132,7 @@ xpc_object_t xpc_copy(xpc_object_t o);
 void dict_put_owned_keyobj(struct xpc_dict_s *d, xpc_object_t keystring, xpc_object_t v);	// takes the reference of the key string and of v
 void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v);	// takes the reference
 void array_put_owned(struct xpc_array_s *a, xpc_object_t v);
+void dict_put_owned_wire(struct xpc_dict_s *d, const char *key, xpc_object_t v);	// the deserializer: after what is there, in the message's order
 
 // errors (global dictionaries)
 extern struct xpc_dict_s _xpc_error_connection_invalid, _xpc_error_connection_interrupted, _xpc_error_termination_imminent;

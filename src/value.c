@@ -266,37 +266,66 @@ bool pear_array_apply(xpc_object_t o, bool (^f)(size_t, xpc_object_t))
 	return true;
 }
 
-/* ---- dictionaries (entries keep the order of insertion) ---- */
+/* ---- dictionaries ----
+   The order xpc_dictionary_apply gives is Apple's (libxpc of macOS 26.7.2, _hash_bucket, _xpc_dictionary_insert, _xpc_dictionary_apply_node_f): a table of 7 buckets, hash djb2
+   of the key over signed chars ("XPCErrorDescription" goes to bucket 0), walked from bucket 0, the newest key of a bucket first (a key that is set again counts as new).  The
+   entries of a received message come after those, in the order of the message.  d->e is kept in that order. */
 static struct xpc_dict_s *dict(xpc_object_t o) { return o && (o->isa == XT(dictionary) || o->isa == XT(error)) ? (struct xpc_dict_s *)o : NULL; }
+static unsigned bucket(const char *key)
+{
+	uint64_t h = 5381;
+	if (!strcmp(key, "XPCErrorDescription")) return 0;
+	while (*key) h = h * 33 + (uint64_t)(int64_t)(signed char)*key++;
+	return (unsigned)(h % 7);
+}
 static struct xpc_entry *find(struct xpc_dict_s *d, const char *key)
 {
 	for (size_t i = 0; d && i < d->n; i++)
 		if (!strcmp(d->e[i].key, key)) return &d->e[i];
 	return NULL;
 }
-void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v)
+static void drop(struct xpc_dict_s *d, struct xpc_entry *e)
 {
-	struct xpc_entry *e = find(d, key);
-	if (e) {
-		xpc_release(e->val);
-		e->val = v;
-		return;
-	}
+	free(e->key);
+	if (e->keyobj) xpc_release(e->keyobj);
+	xpc_release(e->val);
+	memmove(e, e + 1, (d->n - (size_t)(e - d->e) - 1) * sizeof *e);
+	d->n--;
+}
+static void insert_at(struct xpc_dict_s *d, size_t at, const char *key, xpc_object_t v, bool wire)
+{
 	if (d->n == d->cap) {
 		d->cap = d->cap ? d->cap * 2 : 8;
 		d->e = realloc(d->e, d->cap * sizeof *d->e);
 		if (!d->e) abort();
 	}
-	d->e[d->n].key = strdup(key);
-	d->e[d->n].keyobj = NULL;
-	d->e[d->n++].val = v;
+	memmove(d->e + at + 1, d->e + at, (d->n - at) * sizeof *d->e);
+	d->e[at] = (struct xpc_entry){ .key = strdup(key), .val = v, .wire = wire };
+	d->n++;
 }
+static struct xpc_entry *put(struct xpc_dict_s *d, const char *key, xpc_object_t v)
+{
+	char *copy = strdup(key);		// key may be the one of the entry that goes
+	struct xpc_entry *e = find(d, copy);
+	unsigned b = bucket(copy);
+	size_t at = 0;
+
+	if (e) drop(d, e);
+	while (at < d->n && !d->e[at].wire && bucket(d->e[at].key) < b) at++;
+	insert_at(d, at, copy, v, false);
+	free(copy);
+	return &d->e[at];
+}
+void dict_put_owned(struct xpc_dict_s *d, const char *key, xpc_object_t v) { put(d, key, v); }
 void dict_put_owned_keyobj(struct xpc_dict_s *d, xpc_object_t keystring, xpc_object_t v)
 {
-	struct xpc_entry *e = find(d, ((struct xpc_string_s *)keystring)->s);
-	if (e) { xpc_release(keystring); xpc_release(e->val); e->val = v; return; }
-	dict_put_owned(d, ((struct xpc_string_s *)keystring)->s, v);
-	d->e[d->n - 1].keyobj = keystring;
+	put(d, ((struct xpc_string_s *)keystring)->s, v)->keyobj = keystring;
+}
+void dict_put_owned_wire(struct xpc_dict_s *d, const char *key, xpc_object_t v)
+{
+	struct xpc_entry *e = find(d, key);
+	if (e) { xpc_release(e->val); e->val = v; return; }
+	insert_at(d, d->n, key, v, true);
 }
 XPC_EXPORT xpc_object_t xpc_dictionary_create(const char *const *keys, const xpc_object_t *values, size_t n)
 {
@@ -314,12 +343,7 @@ XPC_EXPORT void xpc_dictionary_set_value(xpc_object_t o, const char *key, xpc_ob
 	if (!key) return;
 	if (v) { dict_put_owned(d, key, xpc_retain(v)); return; }
 	struct xpc_entry *e = find(d, key);
-	if (!e) return;
-	free(e->key);
-	if (e->keyobj) xpc_release(e->keyobj);
-	xpc_release(e->val);
-	memmove(e, e + 1, (d->n - (size_t)(e - d->e) - 1) * sizeof *e);
-	d->n--;
+	if (e) drop(d, e);
 }
 XPC_EXPORT xpc_object_t xpc_dictionary_get_value(xpc_object_t o, const char *key)
 {
