@@ -144,6 +144,21 @@ static bool tag(struct xml *x, char name[16], bool *close, bool *empty)
 		return true;
 	}
 }
+// what may stand before <plist>: white space, declarations and comments.  Anything else and there is no object (measured on macOS 26.7.2:
+// text before the first '<', another element around <plist> or a value without <plist> all give NULL)
+static bool prolog(struct xml *x)
+{
+	for (;;) {
+		while (x->p < x->end && (*x->p == ' ' || *x->p == '\t' || *x->p == '\r' || *x->p == '\n')) x->p++;
+		if (x->end - x->p < 2 || *x->p != '<') return false;
+		if (x->p[1] != '!' && x->p[1] != '?') return true;
+		const char *until = x->end - x->p > 3 && !memcmp(x->p, "<!--", 4) ? "-->" : ">";
+		size_t n = strlen(until);
+		while ((size_t)(x->end - x->p) >= n && memcmp(x->p, until, n)) x->p++;
+		if ((size_t)(x->end - x->p) < n) return false;
+		x->p += n;
+	}
+}
 // the text up to the next '<', entities decoded
 static char *text(struct xml *x)
 {
@@ -285,10 +300,8 @@ XPC_EXPORT xpc_object_t xpc_create_from_plist_with_string_cache(const void *data
 			struct xml x = { text, text + n };
 			char name[16];
 			bool close, empty;
-			while (tag(&x, name, &close, &empty)) {
-				if (close) break;
-				if (strcmp(name, "plist")) { result = xml_value(&x, name, empty, 0); break; }
-			}
+			if (prolog(&x) && tag(&x, name, &close, &empty) && !close && !empty && !strcmp(name, "plist") &&
+			    tag(&x, name, &close, &empty) && !close) result = xml_value(&x, name, empty, 0);
 			free(text);
 		}
 	}

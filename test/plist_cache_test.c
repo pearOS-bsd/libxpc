@@ -80,6 +80,12 @@ int main(void)
 	parse("empty", "", 0, 0, 0);
 	parse("short", "<plist/>", 8, 0, 0);
 	parse("not a plist, a string", "<plist><string>x</string></plist>", 33, 1, 0);
+	// what may and may not stand around <plist>
+#define PL "<plist version=\"1.0\"><dict><key>a</key><true/></dict></plist>"
+	static const char *const around[] = { PL, "<?xml version=\"1.0\"?>" PL, "garbageersion=\"1.0\"?>" PL, "x" PL, "  \n\t" PL,
+	    "\xef\xbb\xbf" PL, "<!-- c -->" PL, "<!DOCTYPE plist>" PL, "  <?xml version=\"1.0\"?>" PL, PL "garbage",
+	    "<?xml version=\"1.0\"?>x" PL, "<foo>" PL, "<dict><key>a</key><true/></dict>" };
+	for (unsigned i = 0; i < sizeof(around) / sizeof(around[0]); i++) parse("around", around[i], strlen(around[i]), 0, 0);
 	xpc_object_t same = xpc_create_from_plist(xml, strlen(xml)); printf("xpc_create_from_plist: "); dump(same); printf("\n");
 	// the descriptor form
 	char path[] = "/tmp/pear-plist-XXXXXX"; int fd = mkstemp(path); write(fd, xml, strlen(xml)); close(fd);
